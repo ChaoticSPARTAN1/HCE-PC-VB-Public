@@ -1,0 +1,602 @@
+/* Virtual Boy hardware layer.
+ *
+ * Buffer flip, as measured in Lemur (build/perf/probe): with drawing off the
+ * display holds one buffer. Turning drawing on until the display changes shows
+ * the finished back buffer intact and has the VIP clear the old front buffer,
+ * so the game gets double buffering and a free clear. Not yet seen on hardware.
+ */
+#include "platform.h"
+
+#define VIP_INTENB 0x01
+#define VIP_FRAMESTART 0x0010
+#define VIP_INTCLR 0x02
+#define VIP_DPSTTS 0x10
+#define VIP_DPCTRL 0x11
+#define VIP_BRTA   0x12
+#define VIP_BRTB   0x13
+#define VIP_BRTC   0x14
+#define VIP_REST   0x15
+#define VIP_FRMCYC 0x17
+#define VIP_XPSTTS 0x20
+#define VIP_XPCTRL 0x21
+#define VIP_BKCOL  0x38
+
+#define DP_DISP   0x0002
+#define DP_RE     0x0100
+#define DP_SYNCE  0x0200
+#define XP_XPEN   0x0002
+#define XP_BUSY   0x000C
+#define DP_BANK1  0x0030
+#define DP_ANY    0x003C
+
+static volatile uint16_t *const vip = (volatile uint16_t *)0x0005F800;
+static volatile uint16_t *const column_table = (volatile uint16_t *)0x0003DC00;
+static volatile uint16_t *const worlds = (volatile uint16_t *)0x0003D800;
+static volatile uint8_t *const hw = (volatile uint8_t *)0x02000000;
+static volatile uint8_t *const sram = (volatile uint8_t *)0x06000000;
+static volatile uint8_t *const vsu = (volatile uint8_t *)0x01000000;
+
+#define HW_CCR   0x00
+#define HW_CCSR  0x04
+#define HW_CDTR  0x08
+#define HW_CDRR  0x0C
+#define HW_SDLR  0x10
+#define HW_SDHR  0x14
+#define HW_TLR   0x18
+#define HW_THR   0x1C
+#define HW_TCR   0x20
+#define HW_SCR   0x28
+
+volatile game_status status_block;
+
+static int back_bank = 1;
+#ifdef HALO_PIPELINED_FLIP
+static unsigned pending_front;
+volatile uint32_t halo_flip_wait_ticks, halo_flip_metadata_ticks;
+#endif
+
+#ifdef HALO_IMPORT
+#include "halo_music.h"
+extern const uint8_t halo_menu_pcm[];
+volatile uint32_t halo_music_position, halo_music_samples;
+volatile uint32_t halo_effect_samples, halo_effect_signal;
+volatile uint16_t halo_effect_completed_signal[128];
+static const uint8_t *volatile effect_pcm;
+static volatile unsigned effect_size, effect_wave;
+volatile uint32_t halo_feedback_samples, halo_feedback_signal;
+static const uint8_t *volatile feedback_pcm;
+static volatile unsigned feedback_size;
+static const uint8_t *volatile flame_pcm;
+static volatile unsigned flame_size, flame_delay;
+volatile uint32_t halo_flame_samples, halo_flame_signal;
+static volatile uint32_t clock_samples;
+static const uint8_t *volatile engine_pcm;
+static volatile unsigned engine_limit, engine_pitch;
+static unsigned engine_cursor;
+static uint32_t clock_bias;
+static int sample_timer;
+static volatile int music_active;
+#endif
+
+/* The ROM links without a C library. */
+void *memset(void *target, int value, unsigned long size)
+{
+    uint8_t *p = (uint8_t *)target;
+    uint32_t word = (uint8_t)value * 0x01010101u;
+
+    while (size && ((uint32_t)p & 3)) {
+        *p++ = (uint8_t)value;
+        size--;
+    }
+    while (size >= 4) {
+        *(uint32_t *)p = word;
+        p += 4;
+        size -= 4;
+    }
+    while (size) {
+        *p++ = (uint8_t)value;
+        size--;
+    }
+    return target;
+}
+
+void *memcpy(void *target, const void *source, unsigned long size)
+{
+    uint8_t *d = (uint8_t *)target;
+    const uint8_t *s = (const uint8_t *)source;
+
+    while (size--) {
+        *d++ = *s++;
+    }
+    return target;
+}
+
+static uint32_t displayed_bank(void)
+{
+    uint32_t s;
+
+    do {
+        s = vip[VIP_DPSTTS] & DP_ANY;
+    } while (s == 0);
+    return (s & DP_BANK1) ? 1u : 0u;
+}
+
+void plat_init(void)
+{
+    int i;
+    volatile uint32_t *fb;
+
+    /* A peer can clock the cable before this console opens its link lobby. */
+    hw[HW_CCSR] = 0x8A;
+    hw[HW_CCR] = 0x80;
+    vip[VIP_INTENB] = 0;
+    vip[VIP_INTCLR] = 0xFFFF;
+    vip[VIP_XPCTRL] = 0;
+    for (i = 0; i < 512; i++) {
+        column_table[i] = 0x3C; /* flat table, not yet checked on hardware */
+    }
+    worlds[31 * 16] = 0x0040;   /* first world is END: the VIP only clears */
+    vip[VIP_BKCOL] = 0;
+    vip[VIP_REST] = 0;
+    vip[VIP_FRMCYC] = 0;
+    vip[VIP_DPCTRL] = DP_SYNCE | DP_RE | DP_DISP;
+    vip[VIP_BRTA] = 32;
+    vip[VIP_BRTB] = 64;
+    vip[VIP_BRTC] = 32;
+
+    for (fb = (volatile uint32_t *)0; fb < (volatile uint32_t *)0x6000; fb++) {
+        fb[0] = 0;
+        fb[0x2000] = 0;
+        fb[0x4000] = 0;
+        fb[0x6000] = 0;
+    }
+    back_bank = (int)(displayed_bank() ^ 1u);
+
+    /* Free-running 100us timer, counting down from 0xFFFF and reloading. */
+    hw[HW_TCR] = 0;
+    hw[HW_TLR] = 0xFF;
+    hw[HW_THR] = 0xFF;
+    hw[HW_TCR] = 1;
+    status_block.magic = 0x4C524E49u; /* "INRL" */
+}
+
+typedef struct {
+    uint16_t keys, clock;
+} pad_transition;
+
+#define PAD_QUEUE_SIZE 32
+#define PAD_CLOCK_HALF_RANGE 32768u
+#define PAD_CLOCK_BACKLOG 10000u /* one second, matching the simulation limit */
+static volatile pad_transition pad_queue[PAD_QUEUE_SIZE];
+static volatile uint16_t pad_write, pad_read;
+static volatile uint16_t pad_latest, pad_transfer_clock;
+static volatile uint8_t pad_transfer;
+static uint16_t pad_replayed;
+static int pad_latch_on;
+
+static uint16_t pad_result(void)
+{
+    uint32_t forced = status_block.test_pad;
+
+    return forced ? forced & 0xFFFFu : ((uint16_t)hw[HW_SDHR] << 8) | hw[HW_SDLR];
+}
+
+static uint16_t read_pad(void)
+{
+    hw[HW_SCR] = 0x84;
+    while (hw[HW_SCR] & 0x02) {
+    }
+    return pad_result();
+}
+
+/* The interrupt is the producer except while main code masks FRAMESTART. */
+static void record_pad(uint16_t keys, uint16_t clock)
+{
+    uint16_t write = pad_write;
+
+    if (keys == pad_latest || (uint16_t)(write - pad_read) >= PAD_QUEUE_SIZE) return;
+    pad_latest = keys;
+    pad_queue[write & (PAD_QUEUE_SIZE - 1)].keys = keys;
+    pad_queue[write & (PAD_QUEUE_SIZE - 1)].clock = clock;
+    pad_write = write + 1;
+}
+
+/* Finish the previous asynchronous controller read, then begin the next. */
+__attribute__((interrupt_handler)) void plat_pad_interrupt(void)
+{
+    vip[VIP_INTCLR] = VIP_FRAMESTART;
+    if (hw[HW_SCR] & 0x02) return;
+    if (pad_transfer) record_pad(pad_result(), pad_transfer_clock);
+    pad_transfer_clock = (uint16_t)plat_ticks();
+    hw[HW_SCR] = 0x84;
+    pad_transfer = 1;
+}
+
+void plat_pad_buffer_enable(int enabled)
+{
+    if (pad_latch_on == enabled) return;
+    vip[VIP_INTENB] = 0;
+    pad_latch_on = enabled;
+    pad_read = pad_write = 0;
+    pad_transfer = 0;
+    if (enabled) {
+        pad_replayed = pad_latest = read_pad();
+        vip[VIP_INTCLR] = VIP_FRAMESTART;
+        __asm__ volatile("ldsr r0, psw" ::: "cc", "memory");
+        vip[VIP_INTENB] = VIP_FRAMESTART;
+    }
+}
+
+uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback)
+{
+    uint16_t read;
+
+    if (!pad_latch_on) return fallback;
+    read = pad_read;
+    while (read != pad_write) {
+        const volatile pad_transition *event = &pad_queue[read & (PAD_QUEUE_SIZE - 1)];
+        uint16_t age = (uint16_t)(clock - event->clock);
+
+        if (age >= PAD_CLOCK_HALF_RANGE) break;
+        pad_replayed = event->keys;
+        pad_read = ++read;
+        /* A complete pulse between ticks still reaches one command. */
+        if (age < PAD_CLOCK_BACKLOG) break;
+    }
+    return pad_replayed;
+}
+
+uint32_t plat_pad(void)
+{
+    uint16_t clock;
+
+    if (!pad_latch_on) return read_pad();
+    vip[VIP_INTENB] = 0;
+    if (pad_transfer) {
+        while (hw[HW_SCR] & 0x02) {
+        }
+        record_pad(pad_result(), pad_transfer_clock);
+        pad_transfer = 0;
+    }
+    clock = (uint16_t)plat_ticks();
+    uint16_t sample = read_pad();
+    record_pad(sample, clock);
+    vip[VIP_INTENB] = VIP_FRAMESTART;
+    return sample;
+}
+
+uint32_t plat_ticks(void)
+{
+    uint32_t low, high;
+#ifdef HALO_IMPORT
+    if (sample_timer) return clock_bias + clock_samples * 2;
+#endif
+
+    do {
+        high = hw[HW_THR];
+        low = hw[HW_TLR];
+    } while (high != hw[HW_THR]);
+    low = 0xFFFFu - ((high << 8) | low); /* differences need & 0xFFFF */
+#ifdef HALO_IMPORT
+    low += clock_bias;
+#endif
+    return low;
+}
+
+#ifdef HALO_IMPORT
+static unsigned pcm_level(const uint8_t *pcm, unsigned sample)
+{
+    return (pcm[sample >> 1] >> ((sample & 1) << 2)) & 15;
+}
+
+__attribute__((interrupt_handler)) void plat_music_interrupt(void)
+{
+    hw[HW_TCR] = 0;
+    hw[HW_TCR] = 4; /* Disable the timer and IRQ while clearing the zero flag. */
+    hw[HW_TCR] = 9;
+    ++clock_samples;
+    if (music_active) {
+        unsigned index = halo_music_position;
+        vsu[0x444] = pcm_level(halo_menu_pcm, index) * 0x11;
+        ++halo_music_samples;
+        ++index;
+        halo_music_position = index == HALO_MUSIC_END ? HALO_MUSIC_LOOP : index;
+    } else if (feedback_size) {
+        unsigned index = halo_feedback_samples;
+        unsigned level = pcm_level(feedback_pcm, index);
+
+        vsu[0x444] = level * 0x11;
+        if (level != 8) ++halo_feedback_signal;
+        halo_feedback_samples = ++index;
+        if (index == feedback_size) {
+            feedback_size = 0;
+            vsu[0x444] = 0x88;
+        }
+    }
+    if (effect_size) {
+        unsigned index = halo_effect_samples;
+        unsigned level = pcm_level(effect_pcm, index);
+
+        vsu[0x404] = level * 0x11;
+        if (level != 8) ++halo_effect_signal;
+        halo_effect_samples = ++index;
+        if (index == effect_size) {
+            halo_effect_completed_signal[effect_wave] =
+                halo_effect_signal > UINT16_MAX ? UINT16_MAX : (uint16_t)halo_effect_signal;
+            effect_size = 0;
+            vsu[0x404] = 0x88;
+        }
+    }
+    if (flame_size) {
+        if (flame_delay) {
+            --flame_delay;
+        } else {
+            unsigned index = halo_flame_samples;
+            unsigned level = pcm_level(flame_pcm, index);
+
+            vsu[0x484] = level * 0x11;
+            if (level != 8) ++halo_flame_signal;
+            halo_flame_samples = index + 1 == flame_size ? 0 : index + 1;
+        }
+    }
+    if (engine_limit) {
+        unsigned cursor = engine_cursor;
+
+        vsu[0x4c4] = pcm_level(engine_pcm, cursor >> 8) * 0x11;
+        cursor += engine_pitch;
+        engine_cursor = cursor >= engine_limit ? cursor - engine_limit : cursor;
+    }
+}
+
+static void set_sample_timer(int on)
+{
+    uint32_t now;
+
+    if (on == sample_timer) return;
+    now = plat_ticks();
+    hw[HW_TCR] = 0;
+    hw[HW_TCR] = 4;
+    sample_timer = on;
+    clock_bias = now;
+    if (on) {
+        clock_samples = 0;
+        hw[HW_TLR] = 1; /* One countdown tick and one reload tick at 100 us each. */
+        hw[HW_THR] = 0;
+        __asm__ volatile("ldsr r0, psw" ::: "cc", "memory");
+        hw[HW_TCR] = 9;
+    } else {
+        hw[HW_TLR] = 0xFF;
+        hw[HW_THR] = 0xFF;
+        hw[HW_TCR] = 1;
+    }
+}
+
+void plat_music_timer(int on)
+{
+    if (on == music_active) return;
+    if (on) {
+        feedback_size = 0;
+        plat_flame_loop(0, 0, 0);
+        halo_music_position = halo_music_samples = 0;
+        music_active = 1;
+        set_sample_timer(1);
+    } else {
+        music_active = 0;
+        if (!effect_size && !feedback_size && !flame_size && !engine_limit) set_sample_timer(0);
+    }
+}
+
+void plat_audio_play(const uint8_t *pcm, unsigned count, unsigned wave)
+{
+    effect_size = 0;
+    effect_wave = wave;
+    halo_effect_completed_signal[wave] = 0;
+    effect_pcm = pcm;
+    halo_effect_samples = halo_effect_signal = 0;
+    vsu[0x404] = 0x88;
+    effect_size = count;
+    set_sample_timer(1);
+}
+
+void plat_feedback_play(const uint8_t *pcm, unsigned count)
+{
+    if (music_active) return;
+    feedback_size = 0;
+    vsu[0x444] = 0x88;
+    if (!count) {
+        if (!effect_size && !flame_size && !engine_limit) set_sample_timer(0);
+        return;
+    }
+    feedback_pcm = pcm;
+    halo_feedback_samples = halo_feedback_signal = 0;
+    feedback_size = count;
+    set_sample_timer(1);
+}
+
+void plat_flame_loop(const uint8_t *pcm, unsigned count, unsigned delay)
+{
+    flame_size = 0;
+    vsu[0x484] = 0x88;
+    halo_flame_samples = halo_flame_signal = 0;
+    flame_pcm = pcm;
+    flame_delay = delay;
+    flame_size = count;
+    if (count) set_sample_timer(1);
+    else if (!music_active && !effect_size && !feedback_size && !engine_limit) set_sample_timer(0);
+}
+
+void plat_engine_loop(const uint8_t *pcm, unsigned count, unsigned pitch)
+{
+    engine_limit = 0;
+    vsu[0x4c4] = 0x88;
+    if (count) {
+        engine_pcm = pcm;
+        engine_cursor = 0;
+        engine_pitch = pitch;
+        engine_limit = count << 8;
+        set_sample_timer(1);
+    } else if (!music_active && !effect_size && !feedback_size && !flame_size) {
+        set_sample_timer(0);
+    }
+}
+
+void plat_engine_pitch(unsigned pitch)
+{
+    engine_pitch = pitch;
+}
+
+int plat_feedback_busy(void)
+{
+    return feedback_size != 0;
+}
+
+int plat_audio_busy(void)
+{
+    int playing = effect_size != 0;
+
+    if (!playing && !music_active && !feedback_size && !flame_size && !engine_limit) set_sample_timer(0);
+    return playing;
+}
+#endif
+
+uint32_t *plat_left(void)
+{
+    return (uint32_t *)(back_bank ? 0x00008000 : 0x00000000);
+}
+
+uint32_t *plat_right(void)
+{
+    return (uint32_t *)(back_bank ? 0x00018000 : 0x00010000);
+}
+
+void plat_wait_clear(void)
+{
+    while (vip[VIP_XPSTTS] & XP_BUSY) {
+    }
+}
+
+#ifdef HALO_PIPELINED_FLIP
+void plat_flip_begin(void)
+{
+    pending_front = (unsigned)back_bank ^ 1u;
+    vip[VIP_XPCTRL] = XP_XPEN;
+}
+
+void plat_flip_finish(void)
+{
+    uint32_t start = plat_ticks();
+
+    while (displayed_bank() == pending_front) {
+    }
+    vip[VIP_XPCTRL] = 0;
+    back_bank = (int)pending_front;
+    halo_flip_wait_ticks = (plat_ticks() - start) & 0xffffu;
+}
+#endif
+
+void plat_flip(void)
+{
+#ifdef HALO_PIPELINED_FLIP
+    plat_flip_begin();
+    plat_flip_finish();
+#else
+    uint32_t shown = displayed_bank();
+    vip[VIP_XPCTRL] = XP_XPEN;
+    while (displayed_bank() == shown) {
+    }
+    vip[VIP_XPCTRL] = 0;
+    back_bank = (int)shown;
+#endif
+}
+
+void plat_vsu_write(uint32_t reg, uint32_t value)
+{
+    vsu[reg] = (uint8_t)value;
+}
+
+void plat_wave_write(uint32_t table, const uint8_t *samples)
+{
+    volatile uint8_t *w = vsu + table * 0x80;
+    int i;
+
+    for (i = 0; i < 32; i++) {
+        w[i * 4] = samples[i];
+    }
+}
+
+static uint8_t link_armed;
+static uint32_t link_released;
+
+static unsigned link_elapsed(uint32_t start)
+{
+    return (plat_ticks() - start) & 0xFFFFu;
+}
+
+void plat_link_reset(void)
+{
+    uint32_t start = plat_ticks();
+
+    hw[HW_CCSR] = 0x8A; /* Disable AUX interrupts and release the ready line. */
+    hw[HW_CCR] = 0x80;  /* Drain a pending external-clock transfer. */
+    while ((hw[HW_CCR] & 2) && link_elapsed(start) < 20) {}
+    link_armed = 0;
+    link_released = plat_ticks();
+}
+
+int plat_link_exchange(uint8_t out, uint8_t *in, int host, unsigned wait_ticks)
+{
+    uint32_t start;
+
+    if (host) {
+        start = plat_ticks();
+        while (hw[HW_CCSR] & 1) {
+            if (link_elapsed(start) >= wait_ticks) return 0;
+        }
+        hw[HW_CDTR] = out;
+        hw[HW_CCR] = 0x84; /* Start with the host's internal clock. */
+        start = plat_ticks();
+        while ((hw[HW_CCR] & 2) || !(hw[HW_CCSR] & 1)) {
+            if (link_elapsed(start) >= 20000) return -1;
+        }
+        *in = hw[HW_CDRR];
+    } else {
+        if (!link_armed) {
+            /* Leave the line high long enough for the host to see the previous
+             * byte complete before advertising readiness for the next one. */
+            while (link_elapsed(link_released) < 5) {}
+            hw[HW_CDTR] = out;
+            hw[HW_CCR] = 0x94; /* Arm with the guest's external clock. */
+            hw[HW_CCSR] = 0x88;
+            link_armed = 1;
+        }
+        start = plat_ticks();
+        while (hw[HW_CCR] & 2) {
+            if (link_elapsed(start) >= wait_ticks) return 0;
+        }
+        *in = hw[HW_CDRR];
+        hw[HW_CCSR] = 0x8A;
+        link_released = plat_ticks();
+        link_armed = 0;
+    }
+    return 1;
+}
+
+/* Cartridge SRAM has an 8-bit bus on even addresses. */
+void plat_save_write(const uint8_t *data, uint32_t size)
+{
+    uint32_t i;
+
+    for (i = 0; i < size; i++) {
+        sram[i * 2] = data[i];
+    }
+}
+
+int plat_save_read(uint8_t *data, uint32_t size)
+{
+    uint32_t i;
+
+    for (i = 0; i < size; i++) {
+        data[i] = sram[i * 2];
+    }
+    return 1;
+}

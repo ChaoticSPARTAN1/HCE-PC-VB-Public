@@ -1,0 +1,1036 @@
+/* Vehicles: boarding, seats, driving, guns, damage and respawning. */
+#include "game.h"
+
+#define BOARD_REACH (5 << 15)   /* 2.5 m */
+#define VEHICLE_H   (2 << 16)
+
+#ifdef HALO_IMPORT
+const uint16_t vehicle_respawn_seconds[VEHICLE_RESPAWN_CHOICES] = {0, 30, 60, 90, 120, 180, 300};
+
+static void vehicle_reset(vehicle *v, const vehicle_def *d)
+{
+    v->alive = 1;
+    v->health = d->health;
+    v->x = v->home_x;
+    v->y = v->home_y;
+    v->z = v->home_z;
+    v->yaw16 = v->gun_yaw16 = v->home_yaw16;
+    v->vx = v->vz = v->gun_pitch16 = v->tread_speed = v->tread_turn = 0;
+    v->vy = d->top ? -1 : 0;
+    v->wait = v->cool = v->fired = v->gun_spin = v->gun_phase = v->tank_fire_held = 0;
+}
+
+static void vehicle_idle_return(vehicle *v, const vehicle_def *d, unsigned ticks)
+{
+    /* The source engine returns an empty hull 2 world units from home. */
+    const fx home_radius = 399507;
+    fx dx, dy, dz;
+
+    for (int seat = 0; seat < d->seats; ++seat) {
+        if (v->seat[seat] != NO_ACTOR) {
+            v->wait = 0;
+            return;
+        }
+    }
+    dx = v->x - v->home_x;
+    dy = v->y - v->home_y;
+    dz = v->z - v->home_z;
+    if (v->alive && (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz <= (int64_t)home_radius * home_radius) {
+        v->wait = 0;
+    } else if (ticks && ++v->wait >= ticks) {
+        vehicle_reset(v, d);
+    }
+}
+
+static void vehicle_marker_facing(const vehicle *v, const int32_t marker[3], int yaw, fx at[3])
+{
+    fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+
+    at[0] = v->x + FX_MUL(cy, marker[0]) + FX_MUL(sy, marker[2]);
+    at[1] = v->y + marker[1];
+    at[2] = v->z - FX_MUL(sy, marker[0]) + FX_MUL(cy, marker[2]);
+}
+
+static void vehicle_marker(const vehicle *v, const int32_t marker[3], fx at[3])
+{
+    vehicle_marker_facing(v, marker, v->yaw16 >> 4, at);
+}
+
+void vehicle_rider_position(const actor *a, fx at[3])
+{
+    const vehicle *v = &game.vehicles[a->vehicle];
+    const int32_t *marker;
+
+    if (v->kind == HALO_V_GUN_TURRET) {
+        vehicle_marker_facing(v, halo_turret_gunner_seat, v->gun_yaw16 >> 4, at);
+        return;
+    }
+    if (v->kind == HALO_V_SCORPION)
+        marker = a->seat == SEAT_DRIVER ? halo_scorpion_driver : halo_scorpion_rider;
+    else if (v->kind == HALO_V_GHOST) marker = halo_ghost_driver_seat;
+    else if (a->seat == SEAT_GUNNER) marker = halo_hog_gunner_seat;
+    else if (a->seat == SEAT_PASSENGER) marker = halo_hog_passenger_seat;
+    else marker = halo_hog_driver_seat;
+    vehicle_marker(v, marker, at);
+}
+
+void vehicle_tank_pivot(const vehicle *v, fx at[3])
+{
+    vehicle_marker(v, halo_scorpion_pivot, at);
+}
+
+int vehicle_has_personal_weapon(const actor *a)
+{
+    return a->vehicle >= 0 && (a->seat == SEAT_PASSENGER ||
+           (a->seat == SEAT_GUNNER && game.vehicles[a->vehicle].kind == HALO_V_SCORPION));
+}
+
+void vehicle_passenger_eye(const actor *a, fx at[3])
+{
+    const vehicle *v = &game.vehicles[a->vehicle];
+
+    vehicle_marker(v, v->kind == HALO_V_SCORPION ? halo_scorpion_rider_eye : halo_hog_passenger_eye, at);
+}
+
+static void vehicle_aim_on_entry(actor *a, const vehicle *v)
+{
+    a->yaw16 = v->yaw16;
+    a->pitch16 = 0;
+    if (v->kind == HALO_V_GUN_TURRET || (v->kind == HALO_V_SCORPION && a->seat == SEAT_DRIVER)) {
+        a->yaw16 = v->gun_yaw16;
+        a->pitch16 = v->gun_pitch16;
+    } else if (v->kind == HALO_V_SCORPION) {
+        a->yaw16 = (v->yaw16 - 4096) & 16383;
+    }
+}
+#endif
+
+void vehicle_setup(void)
+{
+    uint32_t i, n = arena.head->vehicles;
+#ifdef HALO_IMPORT
+    const vehicle_point *points = arena.vehicle_points;
+    const int race = game.setup.rule == RULE_RACE;
+    uint32_t used_markers = 0;
+
+    if (race) {
+        points = arena.race_vehicle_points;
+        n = points ? game.setup.humans + game.setup.bots : 0;
+        if (points && n > arena.head->race_vehicles) n = arena.head->race_vehicles;
+        if (n > MAX_ACTORS) n = MAX_ACTORS;
+    }
+#endif
+
+    if (!game.setup.vehicles) {
+        n = 0;
+    }
+    game.vehicle_count = 0;
+    for (i = 0; i < n && game.vehicle_count < MAX_VEHICLES; i++) {
+        const vehicle_point *p;
+        vehicle *v;
+#ifdef HALO_IMPORT
+        int kind;
+
+        if (race) {
+            const actor *a = &game.actors[i];
+            uint32_t marker, best = 0;
+            int64_t best_distance = INT64_MAX;
+
+            for (marker = 0; marker < arena.head->race_vehicles; ++marker) {
+                fx dx = points[marker].x - a->x, dy = points[marker].y - a->y;
+                fx dz = points[marker].z - a->z;
+                int64_t distance = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+
+                if (!(used_markers & (UINT32_C(1) << marker)) && distance < best_distance) {
+                    best = marker;
+                    best_distance = distance;
+                }
+            }
+            used_markers |= UINT32_C(1) << best;
+            p = &points[best];
+            kind = HALO_V_WARTHOG;
+        } else {
+            unsigned flags;
+
+            p = &points[i];
+            flags = game.setup.vehicles == VEHICLES_SOURCE_DEFAULT ? p->team : p->kind;
+            if (!(flags & world_vehicle_mode(game.setup.rule))) continue;
+            kind = p->kind & 0x0f;
+        }
+#else
+        p = &arena.vehicle_points[i];
+#endif
+        v = &game.vehicles[game.vehicle_count++];
+
+        v->x = v->home_x = p->x;
+        v->y = v->home_y = p->y;
+        v->z = v->home_z = p->z;
+        v->yaw16 = v->home_yaw16 = (int32_t)p->yaw << 4;
+#ifdef HALO_IMPORT
+        v->kind = (uint8_t)kind;
+#else
+        v->kind = p->kind;
+#endif
+#ifdef HALO_IMPORT
+        v->team = (p->team & 3) < 2 ? p->team & 3 : 255;
+#else
+        v->team = p->team;
+#endif
+        v->health = vehicles[v->kind].health;
+        v->alive = 1;
+        for (int seat = 0; seat < VEHICLE_SEATS; ++seat) v->seat[seat] = NO_ACTOR;
+#ifdef HALO_IMPORT
+        vehicle_reset(v, &vehicles[v->kind]);
+#endif
+    }
+}
+
+int vehicle_try_enter(int index)
+{
+    actor *a = &game.actors[index];
+    int i, s;
+
+#ifdef HALO_IMPORT
+    int race_bot = index >= game.setup.humans && game.setup.rule == RULE_RACE;
+
+    if ((index >= game.setup.humans && !race_bot) || a->carrying >= 0) return 0;
+#endif
+    for (i = 0; i < game.vehicle_count; i++) {
+        vehicle *v = &game.vehicles[i];
+        const vehicle_def *d = &vehicles[v->kind];
+
+        if (!v->alive) continue;
+        fx center = fx_dist3d(v->x - a->x, v->y - a->y, v->z - a->z);
+        int first = 0;
+#ifdef HALO_IMPORT
+        if (race_bot && (v->kind != HALO_V_WARTHOG || v->seat[SEAT_DRIVER] != NO_ACTOR)) continue;
+        if (v->kind == HALO_V_SCORPION) {
+            const int driver_present = v->seat[SEAT_DRIVER] != NO_ACTOR;
+            fx entry[3];
+
+            first = driver_present ? SEAT_GUNNER : SEAT_DRIVER;
+            vehicle_marker(v, driver_present ? halo_scorpion_rider_entry : halo_scorpion_entry, entry);
+            if (fx_dist3d(entry[0] - a->x, entry[1] - a->y, entry[2] - a->z) > BOARD_REACH)
+                continue;
+        } else if (!race_bot && d->seats == VEHICLE_SEATS && v->seat[SEAT_PASSENGER] == NO_ACTOR) {
+            fx entry[3], distance;
+
+            vehicle_marker(v, halo_hog_passenger_entry, entry);
+            distance = fx_dist3d(entry[0] - a->x, entry[1] - a->y, entry[2] - a->z);
+            if (distance < center && distance <= BOARD_REACH) first = SEAT_PASSENGER;
+        }
+#endif
+        if (first == 0 && center > BOARD_REACH
+#ifdef HALO_IMPORT
+            && v->kind != HALO_V_SCORPION
+#endif
+        ) continue;
+        for (s = first; s < d->seats; s++) {
+            if (v->seat[s] == NO_ACTOR) {
+                v->seat[s] = (int8_t)index;
+                a->vehicle = (int8_t)i;
+                a->seat = (int8_t)s;
+                a->reload = 0;
+                a->zoom = 0;
+#ifdef HALO_IMPORT
+                a->charge = 0;
+                a->throw_ticks = 0;
+                a->charge_release = a->fire_spin = 0;
+                a->fire_fraction = 255;
+                vehicle_aim_on_entry(a, v);
+#endif
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+#ifdef HALO_IMPORT
+void vehicle_switch_seat(int index)
+{
+    actor *a = &game.actors[index];
+    vehicle *v = &game.vehicles[a->vehicle];
+    int seats = vehicles[v->kind].seats;
+    int seat = a->seat;
+
+    if (v->kind == HALO_V_SCORPION) return; /* The track seat requires a driver. */
+    do {
+        if (++seat == seats) seat = 0;
+        if (seat == a->seat) return;
+    } while (v->seat[seat] != NO_ACTOR);
+    v->seat[a->seat] = NO_ACTOR;
+    v->seat[seat] = (int8_t)index;
+    a->seat = (int8_t)seat;
+    a->yaw16 = v->yaw16;
+    a->pitch16 = 0;
+    a->reload = a->zoom = a->charge = 0;
+}
+#endif
+
+void vehicle_leave(int index)
+{
+    actor *a = &game.actors[index];
+    vehicle *v;
+    fx side;
+
+    if (a->vehicle < 0) {
+        return;
+    }
+    v = &game.vehicles[a->vehicle];
+    if (!a->alive) {
+        v->seat[a->seat] = NO_ACTOR;
+        a->vehicle = -1;
+        a->seat = -1;
+        return;
+    }
+    /* Step out sideways, or the other way if there's no room. */
+    side = vehicles[v->kind].radius + (1 << 15);
+    {
+        int32_t yaw = v->yaw16 >> 4;
+        fx ox = FX_MUL(vbe_sin_q16(yaw + 256), side);
+        fx oz = -FX_MUL(vbe_sin_q16(yaw), side);
+
+        if (world_blocked(v->x + ox, v->y, v->z + oz, ACTOR_RADIUS, ACTOR_HEIGHT)) {
+            ox = -ox;
+            oz = -oz;
+#ifdef HALO_IMPORT
+            if (v->alive && v->y >= arena.death_floor &&
+                world_blocked(v->x + ox, v->y, v->z + oz, ACTOR_RADIUS, ACTOR_HEIGHT)) return;
+#endif
+        }
+        a->x = v->x + ox;
+        a->z = v->z + oz;
+    }
+    v->seat[a->seat] = NO_ACTOR;
+    a->vehicle = -1;
+    a->seat = -1;
+    a->y = v->y + (1 << 14);
+    a->vx = a->vz = a->vy = 0;
+    a->on_ground = 0;
+    a->fall_from = (int16_t)(a->y >> 12);
+}
+
+static void destroy(int index, int attacker)
+{
+    vehicle *v = &game.vehicles[index];
+    int s;
+
+    v->alive = 0;
+#ifdef HALO_IMPORT
+    v->wait = 0;
+#else
+    v->wait = VEHICLE_RESPAWN;
+#endif
+    sim_effect(v->x, v->y + (1 << 16), v->z, 1);
+    game.sfx_flags |= SFX_BOOM;
+    for (s = 0; s < vehicles[v->kind].seats; s++) {
+        int who = v->seat[s];
+
+        if (who != NO_ACTOR) {
+            vehicle_leave(who);
+            sim_damage(who, attacker, 200, 100);
+        }
+    }
+}
+
+void vehicle_damage(int index, int amount, int attacker)
+{
+    vehicle *v = &game.vehicles[index];
+
+    if (!v->alive || vehicles[v->kind].health == 0) {
+        return;
+    }
+    v->health = (int16_t)(v->health - amount);
+    if (v->health <= 0) {
+        destroy(index, attacker);
+    }
+}
+
+static void drive(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
+{
+    int32_t yaw;
+    fx sy, cy, speed, top = d->top;
+    uint8_t ground = 1;
+
+#ifdef HALO_IMPORT
+    speed = fx_dist2d(v->vx, v->vz);
+    if (speed > FX_ONE / 16) {
+        int sign = (cmd->forward < 0) ? -1 : 1;
+
+        v->yaw16 += FX_MUL(speed, cmd->strafe * sign * d->turn);
+    }
+#else
+    v->yaw16 += (cmd->strafe + cmd->turn) * d->turn / 2;
+#endif
+    yaw = v->yaw16 >> 4;
+    sy = vbe_sin_q16(yaw);
+    cy = vbe_sin_q16(yaw + 256);
+    v->vx += FX_MUL(sy, d->accel) * cmd->forward;
+    v->vz += FX_MUL(cy, d->accel) * cmd->forward;
+    /* Wheels grip sideways; hover craft slide. */
+    if (!d->hover) {
+        fx along = FX_MUL(v->vx, sy) + FX_MUL(v->vz, cy);
+
+#ifdef HALO_IMPORT
+        if (along < 0) top = v->kind == HALO_V_WARTHOG ? HALO_WARTHOG_REVERSE : HALO_HOG_REVERSE;
+#endif
+        v->vx = FX_MUL(sy, along);
+        v->vz = FX_MUL(cy, along);
+    }
+    v->vx = FX_MUL(v->vx, 62000);
+    v->vz = FX_MUL(v->vz, 62000);
+    speed = fx_dist2d(v->vx, v->vz);
+#ifdef HALO_IMPORT
+    if (!cmd->forward && speed < FX_ONE / 200) v->vx = v->vz = 0;
+#endif
+    if (speed > top && speed > 0) {
+        int32_t scale = (int32_t)(((uint32_t)top << 8) / (uint32_t)((speed >> 8) + 1));
+
+        v->vx = FX_MUL(v->vx, scale);
+        v->vz = FX_MUL(v->vz, scale);
+    }
+    if (d->flies) {
+        v->vy = cmd->look * (1 << 12) * 2;
+        v->y += v->vy;
+        if (v->y > (14 << 16)) v->y = 14 << 16;
+    } else {
+        v->vy -= GRAVITY;
+    }
+    {
+        fx before_y = v->y;
+
+        if (d->flies) {
+            fx floor_y = world_ground(v->x, v->z, v->y) + (1 << 15);
+            fx vy = 0;
+
+            world_move(&v->x, &v->y, &v->z, &v->vx, &vy, &v->vz, d->radius, VEHICLE_H, &ground);
+            v->y = before_y < floor_y ? floor_y : before_y;
+        } else {
+            world_move(&v->x, &v->y, &v->z, &v->vx, &v->vy, &v->vz, d->radius, VEHICLE_H, &ground);
+        }
+    }
+}
+
+static void fire_gun(int index, vehicle *v, const vehicle_def *d, int shooter)
+{
+    const actor *a = &game.actors[shooter];
+    const weapon_def *w = &weapons[d->gun];
+    int32_t yaw = a->yaw16 >> 4, pitch = a->pitch16 >> 4;
+    fx cp = vbe_sin_q16(pitch + 256);
+    fx dir[3], from[3];
+
+    dir[0] = FX_MUL(vbe_sin_q16(yaw), cp);
+    dir[1] = vbe_sin_q16(pitch);
+    dir[2] = FX_MUL(vbe_sin_q16(yaw + 256), cp);
+    from[0] = v->x + FX_MUL(dir[0], d->radius + (1 << 15));
+    from[1] = v->y + (3 << 15);
+    from[2] = v->z + FX_MUL(dir[2], d->radius + (1 << 15));
+    v->cool = w->shot_ticks;
+    if (w->kind == 1) {
+#ifdef HALO_IMPORT
+        from[0] = v->x + FX_MUL(dir[0], HALO_HOG_MUZZLE_FORWARD);
+        from[1] = v->y + HALO_HOG_MUZZLE_Y;
+        from[2] = v->z + FX_MUL(dir[2], HALO_HOG_MUZZLE_FORWARD);
+        v->cool = HALO_HOG_SHOT;
+        if (++v->fired == HALO_HOG_ROUNDS) v->cool = HALO_HOG_CHAMBER;
+        if (shooter == link_player()) ++game.player_shots;
+        halo_queue_sound(HALO_WAVE_VEHICLE_RWARTHOG_FIRE_0);
+#endif
+        sim_launch(shooter, PROJ_ROCKET, from, dir, w->speed, w->damage, w->splash, 4 * TICK_HZ);
+        game.sfx_flags |= SFX_HEAVY;
+    } else {
+        sim_hitscan(shooter, from, dir, w, shooter);
+        game.sfx_flags |= SFX_SHOT;
+    }
+    (void)index;
+}
+
+#ifdef HALO_IMPORT
+static void alien_shot(vehicle *v, int driver, const int32_t muzzle[3], int fuel)
+{
+    int banshee = v->kind == HALO_V_BANSHEE;
+    int yaw = v->yaw16 >> 4, pitch = game.actors[driver].pitch16 >> 4;
+    fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+    fx cp = vbe_sin_q16(pitch + 256), forward = muzzle[2], height = muzzle[1];
+    fx dir[3], from[3], hit;
+
+    if (banshee) {
+        int hull = v->gun_pitch16 >> 4;
+        fx sp = vbe_sin_q16(hull), hp = vbe_sin_q16(hull + 256);
+
+        forward = FX_MUL(muzzle[2], hp) - FX_MUL(muzzle[1], sp);
+        height = FX_MUL(muzzle[2], sp) + FX_MUL(muzzle[1], hp);
+        pitch = (v->gun_pitch16 - HALO_BANSHEE_GUN_PITCH) >> 4;
+        cp = vbe_sin_q16(pitch + 256);
+    }
+    from[0] = v->x + FX_MUL(sy, forward) + FX_MUL(cy, muzzle[0]);
+    from[1] = v->y + height;
+    from[2] = v->z + FX_MUL(cy, forward) - FX_MUL(sy, muzzle[0]);
+    dir[0] = FX_MUL(sy, cp);
+    dir[1] = vbe_sin_q16(pitch);
+    dir[2] = FX_MUL(cy, cp);
+    {
+        const fx origin[3] = {v->x, from[1], v->z};
+
+        if (!world_ray(origin, from, &hit)) {
+            if (fuel)
+                sim_launch(driver, PROJ_BANSHEE_FUEL, from, dir, HALO_BANSHEE_FUEL_SPEED,
+                           HALO_BANSHEE_FUEL_DAMAGE, HALO_BANSHEE_FUEL_RADIUS, 5 * TICK_HZ);
+            else
+                sim_launch(driver, PROJ_GHOST, from, dir, banshee ? HALO_BANSHEE_BOLT_SPEED : HALO_GHOST_BOLT_SPEED,
+                           HALO_GHOST_BOLT_DAMAGE, 0, banshee ? HALO_BANSHEE_BOLT_LIFE : HALO_GHOST_BOLT_LIFE);
+        }
+    }
+    if (driver == link_player()) ++game.player_shots;
+    halo_queue_sound(fuel ? HALO_WAVE_VEHICLE_BANSHEE_FIRE_1 : banshee ? HALO_WAVE_VEHICLE_BANSHEE_FIRE_0 :
+                     HALO_WAVE_VEHICLE_GHOST_FIRE_0);
+}
+
+static void alien_plasma(vehicle *v, int driver, const actor_cmd *cmd)
+{
+    const unsigned period = TICK_HZ * HALO_GHOST_SPIN_MAX;
+
+    v->gun_phase += HALO_GHOST_ROF_MIN * HALO_GHOST_SPIN_MAX + HALO_GHOST_ROF_RANGE * v->gun_spin;
+    if (!cmd || !(cmd->buttons & CMD_FIRE)) {
+        v->gun_spin = v->gun_spin > HALO_GHOST_SPIN_DOWN ? v->gun_spin - HALO_GHOST_SPIN_DOWN : 0;
+        if (v->gun_phase > period) v->gun_phase = period;
+        return;
+    }
+    if (v->gun_spin < HALO_GHOST_SPIN_MAX) ++v->gun_spin;
+    if (v->gun_phase < period) return;
+    v->gun_phase -= period;
+    alien_shot(v, driver, v->kind == HALO_V_BANSHEE ? halo_banshee_muzzles[v->fired] :
+               halo_ghost_muzzles[v->fired], 0);
+    v->fired ^= 1;
+}
+
+static void ghost_tick(int index, vehicle *v, const vehicle_def *d, const actor_cmd *cmds)
+{
+    int driver = v->seat[0];
+    const actor_cmd *cmd = driver == NO_ACTOR ? 0 : &cmds[driver];
+    fx ground;
+    uint8_t on_ground = 0;
+
+    if (!cmd && !v->vx && !v->vy && !v->vz && !v->gun_spin &&
+        v->gun_phase == TICK_HZ * HALO_GHOST_SPIN_MAX) return;
+    if (cmd) {
+        actor *a = &game.actors[driver];
+        int32_t turn;
+        fx sy, cy, forward, sideways, dx, dz, distance;
+        fx top = cmd->forward && cmd->strafe ? FX_MUL(d->top, 46341) : d->top;
+
+        a->yaw16 += cmd->turn * (TURN_SPEED / 5);
+        a->pitch16 += cmd->look * (LOOK_SPEED / 5);
+        if (a->pitch16 > PITCH_LIMIT * 16) a->pitch16 = PITCH_LIMIT * 16;
+        if (a->pitch16 < -PITCH_LIMIT * 16) a->pitch16 = -PITCH_LIMIT * 16;
+        turn = (int32_t)(((uint32_t)a->yaw16 - v->yaw16 + 8192u) & 16383u) - 8192;
+        if (turn > d->turn) turn = d->turn;
+        if (turn < -d->turn) turn = -d->turn;
+        v->yaw16 = (v->yaw16 + turn) & 16383;
+        sy = vbe_sin_q16(v->yaw16 >> 4);
+        cy = vbe_sin_q16((v->yaw16 >> 4) + 256);
+        forward = top * cmd->forward;
+        sideways = top * cmd->strafe;
+        dx = FX_MUL(sy, forward) + FX_MUL(cy, sideways) - v->vx;
+        dz = FX_MUL(cy, forward) - FX_MUL(sy, sideways) - v->vz;
+        distance = fx_dist2d(dx, dz);
+        if (distance > d->accel) {
+            int32_t fraction = (int32_t)(((uint32_t)d->accel << 8) / (uint32_t)((distance + 255) >> 8));
+
+            dx = FX_MUL(dx, fraction);
+            dz = FX_MUL(dz, fraction);
+        }
+        v->vx += dx;
+        v->vz += dz;
+    }
+    v->vx = FX_MUL(v->vx, HALO_GHOST_FRICTION);
+    v->vz = FX_MUL(v->vz, HALO_GHOST_FRICTION);
+    if (!cmd && fx_dist2d(v->vx, v->vz) < FX_ONE / 200) v->vx = v->vz = 0;
+    ground = world_ground(v->x, v->z, v->y);
+    if (cmd && v->y <= ground + HALO_GHOST_HOVER + FX_ONE)
+        v->vy += (ground + HALO_GHOST_HOVER - v->y - v->vy) / 4;
+    else if (v->y > ground + HALO_GHOST_REST)
+        v->vy -= GRAVITY;
+    else {
+        v->y = ground + HALO_GHOST_REST;
+        v->vy = 0;
+    }
+    if (v->vx || v->vy || v->vz)
+        world_move(&v->x, &v->y, &v->z, &v->vx, &v->vy, &v->vz, d->radius, VEHICLE_H, &on_ground);
+    if (!cmd && on_ground) v->y += HALO_GHOST_REST;
+    if (v->y < arena.death_floor) {
+        destroy(index, NO_ACTOR);
+        return;
+    }
+    if (cmd) {
+        actor *a = &game.actors[driver];
+
+        a->x = v->x;
+        a->y = v->y + HALO_GHOST_DRIVER_Y;
+        a->z = v->z;
+        a->on_ground = 1;
+    }
+    alien_plasma(v, driver, cmd);
+}
+
+static void banshee_tick(int index, vehicle *v, const vehicle_def *d, const actor_cmd *cmds)
+{
+    int driver = v->seat[0];
+    const actor_cmd *cmd = driver == NO_ACTOR ? 0 : &cmds[driver];
+    uint8_t on_ground = 0;
+
+    if (v->cool) --v->cool;
+    if (cmd) {
+        actor *a = &game.actors[driver];
+        int yaw, pitch, turn;
+        fx speed, horizontal, dx, dy, dz, distance, accel;
+
+        a->yaw16 += cmd->turn * (TURN_SPEED / 5);
+        a->pitch16 += cmd->look * (LOOK_SPEED / 5);
+        if (a->pitch16 > PITCH_LIMIT * 16) a->pitch16 = PITCH_LIMIT * 16;
+        if (a->pitch16 < -PITCH_LIMIT * 16) a->pitch16 = -PITCH_LIMIT * 16;
+        turn = (int32_t)(((uint32_t)a->yaw16 - v->yaw16 + 8192u) & 16383u) - 8192;
+        v->yaw16 = (v->yaw16 + FX_MUL(turn, HALO_BANSHEE_GAIN)) & 16383;
+        v->gun_pitch16 += FX_MUL(a->pitch16 + HALO_BANSHEE_GUN_PITCH - v->gun_pitch16, HALO_BANSHEE_GAIN);
+        yaw = v->yaw16 >> 4;
+        pitch = v->gun_pitch16 >> 4;
+        speed = cmd->forward > 0 ? d->top : cmd->forward < 0 ? -HALO_BANSHEE_REVERSE : 0;
+        horizontal = FX_MUL(speed, vbe_sin_q16(pitch + 256));
+        dx = FX_MUL(horizontal, vbe_sin_q16(yaw)) - v->vx;
+        dy = FX_MUL(speed, vbe_sin_q16(pitch)) - v->vy;
+        dz = FX_MUL(horizontal, vbe_sin_q16(yaw + 256)) - v->vz;
+        distance = fx_dist3d(dx, dy, dz);
+        accel = cmd->forward ? d->accel : HALO_BANSHEE_DECEL;
+        if (distance > accel) {
+            fx fraction = (int32_t)(((uint32_t)accel << 8) / (uint32_t)((distance + 255) >> 8));
+
+            dx = FX_MUL(dx, fraction);
+            dy = FX_MUL(dy, fraction);
+            dz = FX_MUL(dz, fraction);
+        }
+        v->vx += dx;
+        v->vy += dy;
+        v->vz += dz;
+    } else if (v->vx || v->vy || v->vz) {
+        v->vy -= GRAVITY;
+        v->gun_pitch16 -= FX_MUL(v->gun_pitch16, HALO_BANSHEE_GAIN);
+    }
+    if (cmd || v->vx || v->vy || v->vz) {
+        v->vx = FX_MUL(v->vx, HALO_BANSHEE_FRICTION);
+        v->vy = FX_MUL(v->vy, HALO_BANSHEE_FRICTION);
+        v->vz = FX_MUL(v->vz, HALO_BANSHEE_FRICTION);
+        world_move(&v->x, &v->y, &v->z, &v->vx, &v->vy, &v->vz, d->radius, VEHICLE_H, &on_ground);
+        if (!cmd && on_ground) v->vx = v->vz = 0;
+        if (cmd && on_ground && !world_blocked(v->x, v->y + HALO_BANSHEE_HOVER, v->z, d->radius, VEHICLE_H))
+            v->y += HALO_BANSHEE_HOVER;
+    }
+    if (v->y < arena.death_floor) {
+        destroy(index, NO_ACTOR);
+        return;
+    }
+    if (cmd) {
+        actor *a = &game.actors[driver];
+
+        a->x = v->x;
+        a->y = v->y + HALO_BANSHEE_DRIVER_Y;
+        a->z = v->z;
+        a->on_ground = on_ground;
+        if (!v->cool && cmd->buttons & CMD_GRENADE) {
+            alien_shot(v, driver, halo_banshee_muzzles[2], 1);
+            v->cool = HALO_BANSHEE_FUEL_CHAMBER;
+        }
+    }
+    alien_plasma(v, driver, cmd);
+}
+
+static void warthog_gun(vehicle *v, int shooter, unsigned buttons)
+{
+    const unsigned period = TICK_HZ * HALO_WARTHOG_SPIN_MAX;
+    const actor *a;
+    int yaw, pitch, base_yaw, spread;
+    fx sy, cy, sp, cp, forward;
+    fx dir[3], from[3], pivot[3], hit;
+    int kind;
+
+    v->gun_phase += HALO_WARTHOG_ROF_MIN * HALO_WARTHOG_SPIN_MAX + HALO_WARTHOG_ROF_RANGE * v->gun_spin;
+    if (shooter == NO_ACTOR || !(buttons & CMD_FIRE)) {
+        if (v->gun_spin) --v->gun_spin;
+        if (v->gun_phase > period) v->gun_phase = period;
+        return;
+    }
+    if (v->gun_spin <= HALO_WARTHOG_SPIN_MAX - HALO_WARTHOG_SPIN_UP)
+        v->gun_spin += HALO_WARTHOG_SPIN_UP;
+    if (v->gun_phase < period) return;
+    v->gun_phase -= period;
+
+    a = &game.actors[shooter];
+    yaw = a->yaw16 >> 4;
+    pitch = a->pitch16 >> 4;
+    base_yaw = v->yaw16 >> 4;
+    sy = vbe_sin_q16(yaw);
+    cy = vbe_sin_q16(yaw + 256);
+    sp = vbe_sin_q16(pitch);
+    cp = vbe_sin_q16(pitch + 256);
+    forward = FX_MUL(HALO_WARTHOG_MUZZLE_FORWARD, cp) - FX_MUL(HALO_WARTHOG_MUZZLE_Y, sp);
+    pivot[0] = v->x + FX_MUL(vbe_sin_q16(base_yaw), HALO_WARTHOG_PIVOT_FORWARD);
+    pivot[1] = v->y + HALO_WARTHOG_PIVOT_Y;
+    pivot[2] = v->z + FX_MUL(vbe_sin_q16(base_yaw + 256), HALO_WARTHOG_PIVOT_FORWARD);
+    from[0] = pivot[0] + FX_MUL(sy, forward);
+    from[1] = pivot[1] + FX_MUL(HALO_WARTHOG_MUZZLE_FORWARD, sp) + FX_MUL(HALO_WARTHOG_MUZZLE_Y, cp);
+    from[2] = pivot[2] + FX_MUL(cy, forward);
+    spread = HALO_WARTHOG_SPREAD_MIN + (HALO_WARTHOG_SPREAD_MAX - HALO_WARTHOG_SPREAD_MIN) *
+             v->gun_spin / HALO_WARTHOG_SPIN_MAX;
+    yaw += (int)(game_rand() % (2 * spread + 1)) - spread;
+    pitch += (int)(game_rand() % (2 * spread + 1)) - spread;
+    cp = vbe_sin_q16(pitch + 256);
+    dir[0] = FX_MUL(vbe_sin_q16(yaw), cp);
+    dir[1] = vbe_sin_q16(pitch);
+    dir[2] = FX_MUL(vbe_sin_q16(yaw + 256), cp);
+    kind = v->fired ? PROJ_WARTHOG : PROJ_WARTHOG_TRACE;
+    if (++v->fired == HALO_WARTHOG_TRACE_EVERY) v->fired = 0;
+    if (!world_ray(pivot, from, &hit))
+        sim_launch(shooter, kind, from, dir, HALO_WARTHOG_BULLET_SPEED, HALO_WARTHOG_DAMAGE, 0, 2 * TICK_HZ);
+    if (shooter == link_player()) ++game.player_shots;
+    halo_queue_sound(HALO_WAVE_VEHICLE_WARTHOG_FIRE_0);
+}
+
+static void turret_tick(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
+{
+    int shooter = v->seat[0];
+    actor *a = &game.actors[shooter];
+    int step = cmd->turn * (TURN_SPEED / 5);
+
+    if (step > d->turn) step = d->turn;
+    if (step < -d->turn) step = -d->turn;
+    v->gun_yaw16 = (v->gun_yaw16 + step) & 16383;
+    v->gun_pitch16 += cmd->look * (LOOK_SPEED / 5);
+    if (v->gun_pitch16 > HALO_TURRET_MAX_PITCH) v->gun_pitch16 = HALO_TURRET_MAX_PITCH;
+    if (v->gun_pitch16 < HALO_TURRET_MIN_PITCH) v->gun_pitch16 = HALO_TURRET_MIN_PITCH;
+    a->x = v->x;
+    a->y = v->y + HALO_TURRET_SEAT_Y;
+    a->z = v->z;
+    a->on_ground = 1;
+    a->yaw16 = v->gun_yaw16;
+    a->pitch16 = v->gun_pitch16;
+
+    if (!v->cool && (cmd->buttons & CMD_FIRE)) {
+        const int32_t *muzzle = halo_turret_muzzles[v->fired % 3];
+        int yaw = a->yaw16 >> 4, base_yaw = v->yaw16 >> 4, pitch = a->pitch16 >> 4;
+        fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+        fx sp = vbe_sin_q16(pitch), cp = vbe_sin_q16(pitch + 256);
+        fx forward = FX_MUL(muzzle[2], cp) - FX_MUL(muzzle[1], sp);
+        fx dir[3] = {FX_MUL(sy, cp), sp, FX_MUL(cy, cp)};
+        fx from[3] = {
+            v->x + FX_MUL(vbe_sin_q16(base_yaw), HALO_TURRET_PIVOT_FORWARD) +
+                FX_MUL(sy, forward) + FX_MUL(cy, muzzle[0]),
+            v->y + HALO_TURRET_PIVOT_Y + FX_MUL(muzzle[2], sp) + FX_MUL(muzzle[1], cp),
+            v->z + FX_MUL(vbe_sin_q16(base_yaw + 256), HALO_TURRET_PIVOT_FORWARD) +
+                FX_MUL(cy, forward) - FX_MUL(sy, muzzle[0])
+        };
+        fx base[3] = {v->x, v->y + HALO_TURRET_PIVOT_Y, v->z};
+        fx hit;
+
+        /* A barrel that crosses nearby geometry must not fire through it. */
+        if (!world_ray(base, from, &hit))
+            sim_launch(shooter, PROJ_TURRET, from, dir, HALO_TURRET_BOLT_SPEED,
+                       HALO_TURRET_BOLT_DAMAGE, 0, 5 * TICK_HZ);
+        v->cool = ((v->fired % HALO_TURRET_ROF + 1) * TICK_HZ) / HALO_TURRET_ROF -
+                  ((v->fired % HALO_TURRET_ROF) * TICK_HZ) / HALO_TURRET_ROF;
+        if (++v->fired == 3 * HALO_TURRET_ROF) v->fired = 0;
+        if (shooter == link_player()) ++game.player_shots;
+        halo_queue_sound(HALO_WAVE_VEHICLE_TURRET_FIRE_0);
+    }
+}
+
+static fx approach(fx value, fx target, fx step)
+{
+    if (value < target) return target - value < step ? target : value + step;
+    return value - target < step ? target : value - step;
+}
+
+static void scorpion_shot(vehicle *v, int driver, int coax)
+{
+    const int32_t *marker = coax ? halo_scorpion_coax_muzzle : halo_scorpion_shell_muzzle;
+    int yaw = v->gun_yaw16 >> 4, pitch = v->gun_pitch16 >> 4;
+    fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+    fx sp = vbe_sin_q16(pitch), cp = vbe_sin_q16(pitch + 256);
+    fx forward = FX_MUL(marker[2], cp) - FX_MUL(marker[1], sp);
+    fx at[3], from[3], dir[3], hit;
+    int kind;
+
+    vehicle_tank_pivot(v, at);
+    from[0] = at[0] + FX_MUL(sy, forward) + FX_MUL(cy, marker[0]);
+    from[1] = at[1] + FX_MUL(marker[2], sp) + FX_MUL(marker[1], cp);
+    from[2] = at[2] + FX_MUL(cy, forward) - FX_MUL(sy, marker[0]);
+    if (world_ray(at, from, &hit)) {
+        /* Keep the mounted weapon functional with its long barrel beside a wall. */
+        fx fraction = hit > FX_ONE / 64 ? hit - FX_ONE / 64 : 0;
+
+        for (int i = 0; i < 3; ++i) from[i] = at[i] + FX_MUL(from[i] - at[i], fraction);
+    }
+    sim_effect(from[0], from[1], from[2], coax ? HALO_TANK_COAX_FX : HALO_TANK_FLASH_FX);
+    if (coax) {
+        int spread = HALO_SCORPION_COAX_SPREAD_MIN +
+                     (HALO_SCORPION_COAX_SPREAD_MAX - HALO_SCORPION_COAX_SPREAD_MIN) * v->gun_spin / 255;
+
+        yaw += (int)(game_rand() % (2 * spread + 1)) - spread;
+        pitch += (int)(game_rand() % (2 * spread + 1)) - spread;
+    }
+    cp = vbe_sin_q16(pitch + 256);
+    dir[0] = FX_MUL(vbe_sin_q16(yaw), cp);
+    dir[1] = vbe_sin_q16(pitch);
+    dir[2] = FX_MUL(vbe_sin_q16(yaw + 256), cp);
+    if (coax) {
+        kind = v->fired ? PROJ_TANK_COAX : PROJ_TANK_COAX_TRACE;
+        if (++v->fired == HALO_SCORPION_COAX_TRACE) v->fired = 0;
+        sim_launch(driver, kind, from, dir, HALO_SCORPION_COAX_SPEED, HALO_SCORPION_COAX_DAMAGE,
+                   0, HALO_SCORPION_COAX_LIFE);
+    } else {
+        sim_launch(driver, PROJ_TANK_SHELL, from, dir, HALO_SCORPION_SHELL_SPEED,
+                   HALO_SCORPION_SHELL_DAMAGE, HALO_SCORPION_SHELL_RADIUS, HALO_SCORPION_SHELL_LIFE);
+    }
+    if (driver == link_player()) {
+        ++game.player_shots;
+        halo_queue_sound(coax ? HALO_WAVE_VEHICLE_SCORPION_FIRE_1 : HALO_WAVE_VEHICLE_SCORPION_FIRE_0);
+    }
+}
+
+static void scorpion_tick(int index, vehicle *v, const vehicle_def *d, const actor_cmd *cmds)
+{
+    int driver = v->seat[SEAT_DRIVER], rider = v->seat[SEAT_GUNNER];
+    const actor_cmd idle = {0};
+    const actor_cmd *cmd = driver == NO_ACTOR ? &idle : &cmds[driver];
+    fx target = cmd->forward > 0 ? d->top : cmd->forward < 0 ? -HALO_SCORPION_REVERSE : 0;
+    int32_t turn = 0;
+
+    if (v->cool) --v->cool;
+    if (driver == NO_ACTOR && !v->vx && !v->vy && !v->vz && !v->tread_speed && !v->tread_turn && rider == NO_ACTOR)
+        return;
+    if ((target > 0 && v->tread_speed < 0) || (target < 0 && v->tread_speed > 0)) target = 0;
+    v->tread_speed = approach(v->tread_speed, target, target ? d->accel : HALO_SCORPION_DECEL);
+    v->tread_turn = approach(v->tread_turn, v->tread_speed ? d->top * cmd->strafe : 0, 2 * d->accel);
+    if (v->tread_turn) {
+        /* Differential steering: twice tread speed divided by track width, in radians. */
+        turn = v->tread_turn * 5215 / HALO_SCORPION_TRACK;
+        v->yaw16 = (v->yaw16 + turn) & 16383;
+    }
+    if (v->tread_speed || v->vx || v->vy || v->vz) {
+        int yaw = v->yaw16 >> 4;
+        fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+        fx nx, nz, ground, ny;
+        /* Vehicle bodies span wider slopes than the infantry step probe.
+         * Use the source chassis ground-depth clearance during horizontal tests. */
+        fx lift = HALO_SCORPION_GROUND_DEPTH;
+
+
+        v->vx += FX_MUL(FX_MUL(sy, v->tread_speed) - v->vx, HALO_SCORPION_GRIP);
+        v->vz += FX_MUL(FX_MUL(cy, v->tread_speed) - v->vz, HALO_SCORPION_GRIP);
+        if (!v->tread_speed && fx_dist2d(v->vx, v->vz) < FX_ONE / 200) v->vx = v->vz = 0;
+        v->vy -= GRAVITY;
+        nx = v->x + v->vx;
+        nz = v->z + v->vz;
+        if (v->vx && world_blocked(nx, v->y + lift, v->z, d->radius, HALO_SCORPION_HEIGHT - lift)) {
+            nx = v->x;
+            v->vx = 0;
+        }
+        if (v->vz && world_blocked(nx, v->y + lift, nz, d->radius, HALO_SCORPION_HEIGHT - lift)) {
+            nz = v->z;
+            v->vz = 0;
+        }
+        ground = world_ground(nx, nz, v->y);
+        ny = v->y + v->vy;
+        if (ny <= ground) {
+            ny = ground;
+            v->vy = 0;
+        }
+        v->x = nx; v->y = ny; v->z = nz;
+    }
+    if (v->y < arena.death_floor) {
+        destroy(index, NO_ACTOR);
+        return;
+    }
+    if (rider != NO_ACTOR) {
+        actor *a = &game.actors[rider];
+        const actor_cmd *aim = &cmds[rider];
+        int center = v->yaw16 - 4096;
+        int delta = ((a->yaw16 + turn + aim->turn * (TURN_SPEED / 5) - center + 8192) & 16383) - 8192;
+        fx at[3];
+
+        if (delta < -HALO_SCORPION_PASS_YAW) delta = -HALO_SCORPION_PASS_YAW;
+        if (delta > HALO_SCORPION_PASS_YAW) delta = HALO_SCORPION_PASS_YAW;
+        a->yaw16 = (center + delta) & 16383;
+        a->pitch16 += aim->look * (LOOK_SPEED / 5);
+        if (a->pitch16 < HALO_SCORPION_PASS_PITCH_MIN) a->pitch16 = HALO_SCORPION_PASS_PITCH_MIN;
+        if (a->pitch16 > HALO_SCORPION_PASS_PITCH_MAX) a->pitch16 = HALO_SCORPION_PASS_PITCH_MAX;
+        vehicle_rider_position(a, at);
+        a->x = at[0]; a->y = at[1]; a->z = at[2]; a->on_ground = 1;
+    }
+    if (driver != NO_ACTOR) {
+        actor *a = &game.actors[driver];
+        int fire = (cmd->buttons & CMD_FIRE) != 0;
+        int coax = (cmd->buttons & CMD_GRENADE) != 0;
+        int delta;
+        fx at[3];
+
+        vehicle_rider_position(a, at);
+        a->x = at[0]; a->y = at[1]; a->z = at[2]; a->on_ground = 1;
+        a->yaw16 = (a->yaw16 + cmd->turn * (TURN_SPEED / 5)) & 16383;
+        a->pitch16 += cmd->look * (LOOK_SPEED / 5);
+        if (a->pitch16 < HALO_SCORPION_PITCH_MIN) a->pitch16 = HALO_SCORPION_PITCH_MIN;
+        if (a->pitch16 > HALO_SCORPION_PITCH_MAX) a->pitch16 = HALO_SCORPION_PITCH_MAX;
+        delta = ((a->yaw16 - v->gun_yaw16 + 8192) & 16383) - 8192;
+        v->gun_yaw16 = (v->gun_yaw16 + approach(0, delta, HALO_SCORPION_TURRET_TURN)) & 16383;
+        v->gun_pitch16 = approach(v->gun_pitch16, a->pitch16, HALO_SCORPION_TURRET_TURN);
+        if (coax) {
+            v->gun_spin = (uint8_t)approach(v->gun_spin, 255, HALO_SCORPION_COAX_SPIN_UP);
+            v->gun_phase += HALO_SCORPION_COAX_ROF;
+            if (v->gun_phase >= TICK_HZ) {
+                v->gun_phase -= TICK_HZ;
+                scorpion_shot(v, driver, 1);
+            }
+        } else {
+            v->gun_phase = TICK_HZ - HALO_SCORPION_COAX_ROF;
+            v->gun_spin = (uint8_t)approach(v->gun_spin, 0, HALO_SCORPION_COAX_SPIN_DOWN);
+        }
+        if (fire && !v->tank_fire_held && !v->cool) {
+            scorpion_shot(v, driver, 0);
+            v->cool = HALO_SCORPION_CHAMBER;
+        }
+        v->tank_fire_held = (uint8_t)fire;
+    } else {
+        v->tank_fire_held = v->gun_spin = 0;
+        v->gun_phase = TICK_HZ - HALO_SCORPION_COAX_ROF;
+    }
+}
+#endif
+
+void vehicle_tick(const actor_cmd *cmds)
+{
+    int i, s;
+#ifdef HALO_IMPORT
+    unsigned setting = game.setup.vehicle_respawn;
+    unsigned respawn_ticks = vehicle_respawn_seconds[setting < VEHICLE_RESPAWN_CHOICES ? setting : VEHICLE_RESPAWN_60] * TICK_HZ;
+#endif
+
+    for (i = 0; i < game.vehicle_count; i++) {
+        vehicle *v = &game.vehicles[i];
+        const vehicle_def *d = &vehicles[v->kind];
+        int gunner;
+
+#ifdef HALO_IMPORT
+        vehicle_idle_return(v, d, respawn_ticks);
+        if (!v->alive) continue;
+        if (v->kind == HALO_V_GUN_TURRET) {
+            if (v->cool) --v->cool;
+            if (v->seat[0] != NO_ACTOR) turret_tick(v, d, &cmds[v->seat[0]]);
+            continue;
+        }
+#else
+        if (!v->alive) {
+            if (--v->wait == 0) {
+                v->alive = 1;
+                v->health = d->health;
+                v->x = v->home_x;
+                v->y = v->home_y;
+                v->z = v->home_z;
+                v->yaw16 = v->home_yaw16;
+                v->vx = v->vy = v->vz = 0;
+            }
+            continue;
+        }
+#endif
+#ifdef HALO_IMPORT
+        if (v->kind == HALO_V_GHOST) {
+            ghost_tick(i, v, d, cmds);
+            continue;
+        }
+        if (v->kind == HALO_V_BANSHEE) {
+            banshee_tick(i, v, d, cmds);
+            continue;
+        }
+        if (v->kind == HALO_V_SCORPION) {
+            scorpion_tick(i, v, d, cmds);
+            continue;
+        }
+#endif
+        if (v->cool) {
+            v->cool--;
+#ifdef HALO_IMPORT
+            if (!v->cool && v->fired == HALO_HOG_ROUNDS) v->fired = 0;
+#endif
+        }
+        if (v->seat[0] != NO_ACTOR && d->top > 0) {
+#ifdef HALO_IMPORT
+            int32_t yaw = v->yaw16;
+#endif
+            drive(v, d, &cmds[v->seat[0]]);
+#ifdef HALO_IMPORT
+            game.actors[v->seat[0]].yaw16 += v->yaw16 - yaw;
+            if (d->seats == VEHICLE_SEATS && v->seat[SEAT_PASSENGER] != NO_ACTOR)
+                game.actors[v->seat[SEAT_PASSENGER]].yaw16 += v->yaw16 - yaw;
+#endif
+#ifdef HALO_IMPORT
+        } else if (d->top > 0 && (v->vx || v->vy || v->vz)) {
+#else
+        } else if (d->top > 0) {
+#endif
+            actor_cmd idle = { 0, 0, 0, 0, 0 };
+
+            drive(v, d, &idle);
+        }
+#ifdef HALO_IMPORT
+        if (v->y < arena.death_floor) {
+            destroy(i, NO_ACTOR);
+            continue;
+        }
+#endif
+        gunner = d->seats > 1 ? v->seat[1] : v->seat[0];
+        if (gunner != NO_ACTOR && d->gun >= 0 && !v->cool && cmds[gunner].buttons & CMD_FIRE) {
+            fire_gun(i, v, d, gunner);
+        }
+        for (s = 0; s < d->seats; s++) {
+            int who = v->seat[s];
+
+            if (who != NO_ACTOR) {
+                actor *a = &game.actors[who];
+
+                a->x = v->x;
+                a->y = v->y + (1 << 14);
+                a->z = v->z;
+#ifdef HALO_IMPORT
+                a->y = v->y + (s == SEAT_GUNNER ? HALO_HOG_GUNNER_Y : HALO_HOG_DRIVER_Y);
+                if (s == SEAT_PASSENGER) {
+                    fx at[3];
+
+                    vehicle_marker(v, halo_hog_passenger_seat, at);
+                    a->x = at[0];
+                    a->y = at[1];
+                    a->z = at[2];
+                }
+#endif
+                a->on_ground = 1;
+                a->yaw16 += cmds[who].turn * (TURN_SPEED / 5);
+                a->pitch16 += cmds[who].look * (LOOK_SPEED / 5);
+#ifdef HALO_IMPORT
+                if (s == SEAT_PASSENGER) {
+                    int delta = ((a->yaw16 - v->yaw16 + 8192) & 16383) - 8192;
+
+                    if (delta < -HALO_HOG_PASSENGER_YAW) delta = -HALO_HOG_PASSENGER_YAW;
+                    if (delta > HALO_HOG_PASSENGER_YAW) delta = HALO_HOG_PASSENGER_YAW;
+                    a->yaw16 = (v->yaw16 + delta) & 16383;
+                    if (a->pitch16 < HALO_HOG_PASSENGER_PITCH_MIN) a->pitch16 = HALO_HOG_PASSENGER_PITCH_MIN;
+                    if (a->pitch16 > HALO_HOG_PASSENGER_PITCH_MAX) a->pitch16 = HALO_HOG_PASSENGER_PITCH_MAX;
+                    continue;
+                }
+#endif
+                if (a->pitch16 > PITCH_LIMIT * 16) a->pitch16 = PITCH_LIMIT * 16;
+                if (a->pitch16 < -PITCH_LIMIT * 16) a->pitch16 = -PITCH_LIMIT * 16;
+            }
+        }
+#ifdef HALO_IMPORT
+        if (v->kind == HALO_V_WARTHOG)
+            warthog_gun(v, gunner, gunner == NO_ACTOR ? 0 : cmds[gunner].buttons);
+#endif
+    }
+}

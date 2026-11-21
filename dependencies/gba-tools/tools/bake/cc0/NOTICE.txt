@@ -1,0 +1,9 @@
+xboxmap.py, tagdefs.py and bitmaps.py are unmodified copies of the CC0 1.0
+cache/tag-layout/bitmap readers from the Halo64 PC Expansion repository
+(upstream snapshot main-45a76cd, tools/n64/). LICENSE-CC0.md is that
+repository's licence text. halo.py pins their SHA-256:
+  xboxmap.py 2c45a927aa5003782fbbdcd8db72e6b1c7b249c192135b3802b38f8202717def
+  tagdefs.py 35bad3a73437fd8dc057d747bcd29572d67d65370b92c3201272eae3dbaec9cc
+  bitmaps.py f361f41169a2cc9625e66bbdd692dc8dd0f689e61a92d3f93c53a1109b5b41c5
+tagdefs.py reads Invader's GPL-3.0 tag definition JSON at run time from the
+user's local Invader checkout (see sources.py); none of it is copied here.

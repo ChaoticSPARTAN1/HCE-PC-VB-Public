@@ -1,0 +1,74 @@
+{
+ "key": "rwarthog",
+ "method": "silhouette",
+ "silhouette": {
+  "below_w": 0.5,
+  "qem_w": 1.0,
+  "pool": 24,
+  "max_move": 0.12,
+  "drop_pieces": 0,
+  "fit_every": 0.0,
+  "fit_steps": [
+   0.04,
+   0.02,
+   0.01,
+   0.005
+  ],
+  "fit_sweeps": 4,
+  "grids": [
+   [
+    1.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   [
+    1.0,
+    0.5,
+    0.5,
+    0.5
+   ],
+   [
+    2.0,
+    0.0,
+    0.0,
+    0.5
+   ]
+  ],
+  "part_weight": 0.3,
+  "floor_frac": 0.25,
+  "part_min_tris": 8,
+  "floor_mode": "proportional"
+ },
+ "split": [],
+ "page_of": "auto",
+ "uv": {
+  "angle_limit": 60,
+  "margin": 0.03,
+  "shape": "CONCAVE"
+ },
+ "bake": {
+  "res": 256,
+  "samples": 16,
+  "extrusion": 0.1,
+  "max_ray": 0.3,
+  "margin_px": 8
+ },
+ "tiers": {
+  "high": {
+   "target": 300,
+   "pages": 4
+  },
+  "medium": {
+   "target": 215,
+   "pages": 2
+  },
+  "low": {
+   "target": 170,
+   "pages": 1
+  }
+ },
+ "sprite_parts": [
+  "0:tire"
+ ]
+}

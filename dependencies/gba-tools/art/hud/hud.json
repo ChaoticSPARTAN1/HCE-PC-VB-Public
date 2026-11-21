@@ -1,0 +1,323 @@
+{
+  "image": "hud/hud.png",
+  "tile": 8,
+  "palette": [
+    "#081428",
+    "#123868",
+    "#2476C4",
+    "#58D4F0",
+    "#C0F0FA",
+    "#FFFFFF",
+    "#E03428",
+    "#701216",
+    "#F4CC40",
+    "#60D060",
+    "#F470D4",
+    "#7C40B0",
+    "#88909C",
+    "#3E4450",
+    "#767E54"
+  ],
+  "elements": {
+    "digit_0": {
+      "x": 0,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_1": {
+      "x": 8,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_2": {
+      "x": 16,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_3": {
+      "x": 24,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_4": {
+      "x": 32,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_5": {
+      "x": 40,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_6": {
+      "x": 48,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_7": {
+      "x": 56,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_8": {
+      "x": 64,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_9": {
+      "x": 72,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_slash": {
+      "x": 80,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "digit_x": {
+      "x": 88,
+      "y": 0,
+      "w": 8,
+      "h": 8
+    },
+    "shield_left": {
+      "x": 0,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "shield_full": {
+      "x": 8,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "shield_empty": {
+      "x": 16,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "shield_right": {
+      "x": 24,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "health_left": {
+      "x": 32,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "health_full": {
+      "x": 40,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "health_empty": {
+      "x": 48,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "health_right": {
+      "x": 56,
+      "y": 8,
+      "w": 8,
+      "h": 8
+    },
+    "grenade_frag": {
+      "x": 0,
+      "y": 16,
+      "w": 8,
+      "h": 8
+    },
+    "grenade_plasma": {
+      "x": 8,
+      "y": 16,
+      "w": 8,
+      "h": 8
+    },
+    "icon_pistol": {
+      "x": 16,
+      "y": 16,
+      "w": 16,
+      "h": 8
+    },
+    "icon_assault_rifle": {
+      "x": 32,
+      "y": 16,
+      "w": 16,
+      "h": 8
+    },
+    "icon_sniper_rifle": {
+      "x": 48,
+      "y": 16,
+      "w": 16,
+      "h": 8
+    },
+    "icon_rocket_launcher": {
+      "x": 64,
+      "y": 16,
+      "w": 16,
+      "h": 8
+    },
+    "icon_needler": {
+      "x": 80,
+      "y": 16,
+      "w": 16,
+      "h": 8
+    },
+    "icon_plasma_rifle": {
+      "x": 96,
+      "y": 16,
+      "w": 16,
+      "h": 8
+    },
+    "blip_friend": {
+      "x": 0,
+      "y": 24,
+      "w": 4,
+      "h": 4
+    },
+    "blip_enemy": {
+      "x": 4,
+      "y": 24,
+      "w": 4,
+      "h": 4
+    },
+    "blip_pickup": {
+      "x": 8,
+      "y": 24,
+      "w": 4,
+      "h": 4
+    },
+    "tracker_player": {
+      "x": 12,
+      "y": 24,
+      "w": 4,
+      "h": 4
+    },
+    "menu_cursor": {
+      "x": 16,
+      "y": 24,
+      "w": 8,
+      "h": 8
+    },
+    "hit_marker": {
+      "x": 24,
+      "y": 24,
+      "w": 8,
+      "h": 8
+    },
+    "damage_chevron": {
+      "x": 32,
+      "y": 24,
+      "w": 8,
+      "h": 8
+    },
+    "score_medal": {
+      "x": 40,
+      "y": 24,
+      "w": 8,
+      "h": 8
+    },
+    "shield_bolt": {
+      "x": 48,
+      "y": 24,
+      "w": 8,
+      "h": 8
+    },
+    "motion_tracker": {
+      "x": 0,
+      "y": 32,
+      "w": 32,
+      "h": 32
+    },
+    "reticle_pistol": {
+      "x": 32,
+      "y": 32,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_pistol_hit": {
+      "x": 32,
+      "y": 48,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_assault_rifle": {
+      "x": 48,
+      "y": 32,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_assault_rifle_hit": {
+      "x": 48,
+      "y": 48,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_sniper_rifle": {
+      "x": 64,
+      "y": 32,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_sniper_rifle_hit": {
+      "x": 64,
+      "y": 48,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_rocket_launcher": {
+      "x": 80,
+      "y": 32,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_rocket_launcher_hit": {
+      "x": 80,
+      "y": 48,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_needler": {
+      "x": 96,
+      "y": 32,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_needler_hit": {
+      "x": 96,
+      "y": 48,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_plasma_rifle": {
+      "x": 112,
+      "y": 32,
+      "w": 16,
+      "h": 16
+    },
+    "reticle_plasma_rifle_hit": {
+      "x": 112,
+      "y": 48,
+      "w": 16,
+      "h": 16
+    }
+  }
+}
