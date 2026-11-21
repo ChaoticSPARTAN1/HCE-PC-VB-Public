@@ -1,5 +1,7 @@
 # HCE+PC_VB
 
+**This is a proof-of-concept build. Community contributions are welcome.**
+
 Installer and existing build source snapshot maintained by ChaoticSPARTAN1.
 
 ## Setup
