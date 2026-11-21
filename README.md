@@ -31,6 +31,8 @@ The GUI offers the eight 4 MiB HyperFlash32 packs, the separate 16 MiB all-map b
 
 ## Snapshot validation
 
+Native Double Kill, Triple Kill, Killtacular, Killing Spree and Running Riot announcements use the existing source-derived audio recipes. Their kill-credit rules and audio dispatch passed emulator checks in an incremental 19-map build. A fresh full installer run and physical hardware listening remain unverified.
+
 This is a source package. Syntax, import entry points, staged-file hashes and secret patterns were checked during packaging. A fresh asset conversion and ROM rebuild have not been run against this checkout. The historical verified 19-map ROM is backed by its separate local receipt. Current navigation changes are newer than that historical receipt.
 
 Bundled CC0 cache readers retain their license and origin notice under `dependencies/gba-tools/tools/bake/cc0`. Required third-party terms continue to apply. The complete legal and security review remains open for external dependencies and build-manifest path validation.

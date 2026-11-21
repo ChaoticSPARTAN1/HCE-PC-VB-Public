@@ -354,6 +354,8 @@ typedef struct {
     uint8_t     last_death_victim;
     int8_t      last_death_attacker;
     uint32_t    last_death_tick;
+    uint32_t    last_enemy_kill[MAX_ACTORS];
+    uint8_t     multi_kills[MAX_ACTORS], killing_spree[MAX_ACTORS];
 #endif
 } game_state;
 

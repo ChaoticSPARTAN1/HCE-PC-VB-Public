@@ -2531,6 +2531,12 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None):
             tank_cues[key] = sound.name
             header.append(f"#define HALO_WAVE_{key.upper()} {len(names)}")
             names.append(key)
+    # The GBA audio bake resolves these globals multiplayer sound slots in the owned Xbox cache.
+    for name in ("ann_double_kill", "ann_triple_kill", "ann_killtacular", "ann_killing_spree", "ann_running_riot"):
+        wave_id = cue(name)
+        if wave_id < 0:
+            raise FileNotFoundError(f"Missing source cue: {name}")
+        header.append(f"#define HALO_WAVE_{name.upper()} {wave_id}")
     if len(names) > 128:
         raise ValueError("The Virtual Boy PCM completion table supports up to 128 cues")
     (output / "halo_sound_ids.h").write_text("\n".join(header) + "\n", encoding="ascii")

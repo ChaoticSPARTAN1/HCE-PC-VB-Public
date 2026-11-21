@@ -132,6 +132,30 @@ static void drop_beacon(actor *a, int index)
     (void)index;
 }
 
+#ifdef HALO_IMPORT
+static void record_enemy_kill(int attacker)
+{
+    unsigned multi = game.multi_kills[attacker];
+    unsigned spree = game.killing_spree[attacker];
+    int cue = -1;
+
+    /* CE GBA kill_actor uses an inclusive four-second window between kills. */
+    if (game.tick - game.last_enemy_kill[attacker] > 4u * TICK_HZ) multi = 0;
+    if (multi < 4) ++multi;
+    if (spree < 11) ++spree;   /* Keep a completed spree past its final award. */
+    game.last_enemy_kill[attacker] = game.tick;
+    game.multi_kills[attacker] = (uint8_t)multi;
+    game.killing_spree[attacker] = (uint8_t)spree;
+    if (attacker != link_player()) return;
+    if (multi == 2) cue = HALO_WAVE_ANN_DOUBLE_KILL;
+    else if (multi == 3) cue = HALO_WAVE_ANN_TRIPLE_KILL;
+    else if (multi == 4) cue = HALO_WAVE_ANN_KILLTACULAR;
+    else if (spree == 5) cue = HALO_WAVE_ANN_KILLING_SPREE;
+    else if (spree == 10) cue = HALO_WAVE_ANN_RUNNING_RIOT;
+    if (cue >= 0) halo_announce((unsigned)cue);
+}
+#endif
+
 static void kill_actor(int victim, int attacker)
 {
     actor *a = &game.actors[victim];
@@ -144,6 +168,7 @@ static void kill_actor(int victim, int attacker)
     a->zoom = 0;
     game.sfx_flags |= SFX_DEATH;
 #ifdef HALO_IMPORT
+    game.killing_spree[victim] = 0;
     if (victim == link_player()) halo_feedback_sound(HALO_WAVE_DEATH);
     game.last_death_victim = (uint8_t)victim;
     game.last_death_attacker = (int8_t)attacker;
@@ -153,6 +178,7 @@ static void kill_actor(int victim, int attacker)
         unsigned credited_damage = a->damage_from[attacker];
         int i;
 
+        record_enemy_kill(attacker);
         for (i = 0; i < MAX_ACTORS; ++i)
             /* The original qualifies contributions greater than 40% of the killer's damage. */
             if (i != attacker && credited_damage && a->damage_from[i] * 5u > credited_damage * 2u &&
