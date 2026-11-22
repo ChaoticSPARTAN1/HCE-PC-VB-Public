@@ -33,6 +33,8 @@ static vbe_billboard *add(fx x, fx y, fx z, fx w, fx h, const vbe_sprite *sprite
     b->remap = remap;
     b->flip = (uint8_t)flip;
     b->column_mask = 0;
+    b->split_row = 0;
+    b->lower_sprite = 0;
     return b;
 }
 
@@ -122,6 +124,36 @@ static void actor_frame(const actor *a, unsigned kind, unsigned pose, unsigned f
 {
     halo_actor_frames[a - game.actors] = (uint16_t)((kind << 8) | (pose << 3) | facing);
 }
+
+#ifdef HALO_ACTOR_LEG_PHASES
+static int actor_move_direction(const actor *a)
+{
+    int32_t heading;
+
+    if (!a->on_ground || a->crouched || a->ladder ||
+        fx_dist2d(a->vx, a->vz) <= FX_ONE / 100)
+        return -1;
+    heading = fx_atan2(a->vx, a->vz) - (a->yaw16 >> 4);
+    return ((heading + 128) & 1023) >> 8;
+}
+
+static void actor_legs(vbe_billboard *board, const actor *a, unsigned weapon, unsigned facing,
+                       unsigned direction, unsigned upper_index)
+{
+    unsigned style, phase;
+
+    if (!board) return;
+    style = halo_actor_leg_styles[weapon];
+    phase = source_pose(a->walk_phase, halo_actor_leg_source_frames[style][direction],
+                        HALO_ACTOR_LEG_PHASES);
+    if (upper_index)
+        board->sprite = &halo_actor_leg_uppers[upper_index - 1];
+    else
+        board->split_row = HALO_ACTOR_LEG_ROW;
+    board->lower_sprite = &halo_actor_leg_sprites[
+        (((style * 4 + direction) * HALO_ACTOR_LEG_PHASES + phase) * HALO_ACTOR_FACINGS) + facing];
+}
+#endif
 #endif
 
 static void add_actor(const actor *a, const actor *me)
@@ -133,7 +165,12 @@ static void add_actor(const actor *a, const actor *me)
     static const uint8_t allied[4] = {0, 1, 2, 2};
     const uint8_t *remap = a->team ? remap_bright : allied;
     const vbe_sprite *sprite;
+    vbe_billboard *board;
     int weapon, facing, pose;
+#ifdef HALO_ACTOR_LEG_PHASES
+    int direction;
+    int split_pose = -1;
+#endif
 
     if (a->team >= 2) return;
     if (a->vehicle >= 0) {
@@ -170,13 +207,22 @@ static void add_actor(const actor *a, const actor *me)
     }
     weapon = a->weapon[a->slot];
     if (weapon < 0 || weapon >= WEAPON_COUNT) weapon = HALO_W_PISTOL;
+#ifdef HALO_ACTOR_LEG_PHASES
+    direction = actor_move_direction(a);
+#endif
     if (a->melee) {
         pose = HALO_ACTOR_MELEE + (MELEE_TIME - a->melee) * 4 / MELEE_TIME;
     } else if (a->fire_flash) {
         pose = HALO_ACTOR_FIRE + (HALO_FIRE_TICKS - a->fire_flash) * 4 / HALO_FIRE_TICKS;
+#ifdef HALO_ACTOR_LEG_PHASES
+        split_pose = HALO_ACTOR_SPLIT_FIRE + pose - HALO_ACTOR_FIRE;
+#endif
     } else if (a->reload) {
         unsigned duration = weapons[weapon].reload_ticks;
         pose = HALO_ACTOR_RELOAD + (duration && a->reload <= duration ? (duration - a->reload) * 4 / duration : 0);
+#ifdef HALO_ACTOR_LEG_PHASES
+        split_pose = HALO_ACTOR_SPLIT_RELOAD + pose - HALO_ACTOR_RELOAD;
+#endif
 #ifdef HALO_ACTOR_CHAMBER_SOURCE_FRAMES
     } else if (weapon == HALO_W_SHOTGUN && a->shotgun_chamber &&
                a->shotgun_chamber <= HALO_SHOTGUN_CHAMBER_TICKS) {
@@ -185,7 +231,11 @@ static void add_actor(const actor *a, const actor *me)
         pose = age * HALO_ACTOR_CHAMBER_POSES / HALO_SHOTGUN_CHAMBER_TICKS;
         sprite = &halo_trooper_chamber[pose * HALO_ACTOR_FACINGS + facing];
         actor_frame(a, 0x40, pose, facing);
-        actor_camo(add(a->x, a->y - ACTOR_HEIGHT * 16 / 46, a->z, size, size, sprite, remap, 0), a);
+        board = add(a->x, a->y - ACTOR_HEIGHT * 16 / 46, a->z, size, size, sprite, remap, 0);
+#ifdef HALO_ACTOR_LEG_PHASES
+        if (direction >= 0) actor_legs(board, a, weapon, facing, direction, 0);
+#endif
+        actor_camo(board, a);
         return;
 #endif
     } else if (!a->on_ground && !a->ladder) {
@@ -197,6 +247,12 @@ static void add_actor(const actor *a, const actor *me)
         pose = HALO_ACTOR_CROUCH + ((game.tick >> 4) & 1);
 #endif
     } else if (a->ladder || fx_dist2d(a->vx, a->vz) > FX_ONE / 100) {
+#ifdef HALO_ACTOR_LEG_PHASES
+        if (direction > 0) {
+            pose = HALO_ACTOR_IDLE + source_pose(game.tick, halo_actor_source_frames[weapon][0], 2);
+            split_pose = HALO_ACTOR_SPLIT_IDLE + pose - HALO_ACTOR_IDLE;
+        } else
+#endif
 #ifdef HALO_ACTOR_DEATH_SOURCE_FRAMES
         pose = HALO_ACTOR_WALK + source_pose(a->walk_phase, halo_actor_source_frames[weapon][1], 8);
 #else
@@ -211,8 +267,12 @@ static void add_actor(const actor *a, const actor *me)
     }
     sprite = &art_trooper[(weapon * HALO_ACTOR_POSES + pose) * HALO_ACTOR_FACINGS + facing];
     actor_frame(a, weapon, pose, facing);
-    actor_camo(add(a->x, a->y - ACTOR_HEIGHT * 16 / 46, a->z,
-                   size, size, sprite, remap, 0), a);
+    board = add(a->x, a->y - ACTOR_HEIGHT * 16 / 46, a->z, size, size, sprite, remap, 0);
+#ifdef HALO_ACTOR_LEG_PHASES
+    if (direction >= 0 && split_pose >= 0)
+        actor_legs(board, a, weapon, facing, direction, halo_actor_leg_upper_index[weapon][split_pose][facing]);
+#endif
+    actor_camo(board, a);
 #else
     int flip, view, pose;
     const uint8_t *remap = a->team ? remap_dim : remap_bright;

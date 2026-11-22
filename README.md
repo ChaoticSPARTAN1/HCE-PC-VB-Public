@@ -31,7 +31,7 @@ The GUI offers the eight 4 MiB HyperFlash32 packs, the separate 16 MiB all-map b
 
 ## Snapshot validation
 
-Native Double Kill, Triple Kill, Killtacular, Killing Spree and Running Riot announcements use the existing source-derived audio recipes. Their kill-credit rules and audio dispatch passed emulator checks in an incremental 19-map build. A fresh full installer run and physical hardware listening remain unverified.
+Native Double Kill, Triple Kill, Killtacular, Killing Spree and Running Riot announcements use the existing source-derived audio recipes. Directional bot leg cycles now continue during firing and reloading while preserving the source weapon and muzzle pixels. Nearby weapon fire and material impacts use a separate VSU voice alongside player controls, announcements, flame and vehicle engines. The importer regenerates these from the selected local source files; no sprites or audio are bundled. The combined 19-map ROM passed native sprite and occlusion checks, 15 audio checks and a full ten-weapon controller test. A fresh full installer run and physical hardware listening remain unverified.
 
 This is a source package. Syntax, import entry points, staged-file hashes and secret patterns were checked during packaging. A fresh asset conversion and ROM rebuild have not been run against this checkout. The historical verified 19-map ROM is backed by its separate local receipt. Current navigation changes are newer than that historical receipt.
 

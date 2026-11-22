@@ -429,31 +429,39 @@ void sim_hitscan(int shooter, const fx from[3], const fx aim[3], const weapon_de
     hit = ray_actor(shooter, from, dir, limit, &along);
     game.shots_fired++;
     if (hit >= 0) {
+        fx x = from[0] + FX_MUL(dir[0], along);
+        fx y = from[1] + FX_MUL(dir[1], along);
+        fx z = from[2] + FX_MUL(dir[2], along);
+
         game.shots_hit++;
         if (attacker >= 0) {
             game.actors[attacker].hit_marker = 3;
         }
 #ifdef HALO_IMPORT
+        halo_projectile_sound(w - weapons, game.actors[hit].shield > 0 ? HALO_SOUND_SHIELD : HALO_SOUND_ARMOR,
+                              x, y, z);
         damage_actor(hit, attacker, w->damage, w->shield_pct, halo_weapon_rules[w - weapons].camo_hit);
 #else
         sim_damage(hit, attacker, w->damage, w->shield_pct);
 #endif
-        sim_effect(from[0] + FX_MUL(dir[0], along), from[1] + FX_MUL(dir[1], along),
-                   from[2] + FX_MUL(dir[2], along),
+        sim_effect(x, y, z,
 #ifdef HALO_IMPORT
                    w == &weapons[HALO_W_SHOTGUN] ? HALO_PELLET_IMPACT_FX :
 #endif
                    0);
     } else if (limit < w->range) {
         fx visible = limit > FX_ONE / 64 ? limit - FX_ONE / 64 : 0;
+        fx x = from[0] + FX_MUL(dir[0], visible);
+        fx y = from[1] + FX_MUL(dir[1], visible);
+        fx z = from[2] + FX_MUL(dir[2], visible);
 
-        sim_effect(from[0] + FX_MUL(dir[0], visible), from[1] + FX_MUL(dir[1], visible),
-                   from[2] + FX_MUL(dir[2], visible),
 #ifdef HALO_IMPORT
+        halo_projectile_sound(w - weapons, material, x, y, z);
+        sim_effect(x, y, z,
                    material_effect(w - weapons, material,
                                    w == &weapons[HALO_W_SHOTGUN] ? HALO_PELLET_IMPACT_FX : 0));
 #else
-                   0);
+        sim_effect(x, y, z, 0);
 #endif
     }
 #ifdef HALO_IMPORT
@@ -550,9 +558,8 @@ static void fire_weapon(int index, const weapon_def *w)
     if (index == link_player()) {
         ++game.player_shots;
         game.player_projectile = PROJ_NONE;
-        if (id == HALO_W_FLAMETHROWER) halo_flame_audio();
-        else halo_weapon_sound(id, HALO_SOUND_FIRE);
     }
+    halo_weapon_fire(index, id);
     switch (id) {
     case HALO_W_ROCKET_LAUNCHER: kind = PROJ_ROCKET; break;
     case HALO_W_FUEL_ROD: kind = PROJ_BOMB; break;
@@ -675,6 +682,9 @@ static void do_melee(int index)
         to[2] = game.actors[hit].z;
         if (!world_ray(eye, to, &t)) {   /* no hits through walls */
             a->hit_marker = 3;
+#ifdef HALO_IMPORT
+            halo_world_sound(HALO_WAVE_MELEE_HIT, to[0], to[1], to[2], HALO_WORLD_IMPACT);
+#endif
             sim_damage(hit, index, damage, 100);
         }
     }
@@ -812,6 +822,9 @@ static void halo_primary(int index, const actor_cmd *cmd, uint32_t pressed, cons
                 if (index == link_player()) {
                     ++game.player_shots;
                     halo_queue_sound(HALO_WAVE_FIRE_PLASMA_PISTOL_OVERCHARGE);
+                } else {
+                    halo_world_sound(HALO_WAVE_FIRE_PLASMA_PISTOL_OVERCHARGE,
+                                     eye[0], eye[1], eye[2], HALO_WORLD_FIRE);
                 }
             }
             a->charge = 0;
@@ -1504,18 +1517,18 @@ static void proj_explode(projectile *p)
 {
     int effect_kind = 1;
 #ifdef HALO_IMPORT
-    if (p->kind == PROJ_FRAG) effect_kind = HALO_FRAG_FX;
-    if (p->kind == PROJ_MINE) effect_kind = HALO_PLASMA_FX;
-    if (p->kind == PROJ_ROCKET) effect_kind = HALO_ROCKET_FX;
-    if (p->kind == PROJ_BOMB || p->kind == PROJ_BANSHEE_FUEL) effect_kind = HALO_FUEL_FX;
-    if (p->kind == PROJ_TANK_SHELL) effect_kind = HALO_TANK_BLAST_FX;
-    if (p->owner == link_player()) {
-        if (p->kind == PROJ_FRAG) halo_queue_sound(HALO_WAVE_EXPLODE_FRAG);
-        if (p->kind == PROJ_MINE) halo_queue_sound(HALO_WAVE_EXPLODE_PLASMA);
-        if (p->kind == PROJ_ROCKET) halo_queue_sound(HALO_WAVE_EXPLODE_ROCKET);
-        if (p->kind == PROJ_BOMB || p->kind == PROJ_BANSHEE_FUEL) halo_queue_sound(HALO_WAVE_EXPLODE_FUEL_ROD);
-        if (p->kind == PROJ_TANK_SHELL) halo_queue_sound(HALO_WAVE_TANK_SHELL_IMPACT);
+    int cue;
+
+    switch (p->kind) {
+    case PROJ_FRAG: effect_kind = HALO_FRAG_FX; cue = HALO_WAVE_EXPLODE_FRAG; break;
+    case PROJ_MINE: effect_kind = HALO_PLASMA_FX; cue = HALO_WAVE_EXPLODE_PLASMA; break;
+    case PROJ_ROCKET: effect_kind = HALO_ROCKET_FX; cue = HALO_WAVE_EXPLODE_ROCKET; break;
+    case PROJ_BOMB:
+    case PROJ_BANSHEE_FUEL: effect_kind = HALO_FUEL_FX; cue = HALO_WAVE_EXPLODE_FUEL_ROD; break;
+    case PROJ_TANK_SHELL: effect_kind = HALO_TANK_BLAST_FX; cue = HALO_WAVE_TANK_SHELL_IMPACT; break;
+    default: cue = -1; break;
     }
+    if (cue >= 0) halo_world_sound((unsigned)cue, p->x, p->y, p->z, HALO_WORLD_BLAST);
 #endif
     sim_splash(p->x, p->y, p->z, p->splash, p->damage, p->owner, effect_kind);
     p->kind = PROJ_NONE;
@@ -1635,11 +1648,22 @@ static int projectile_material_type(unsigned kind)
     }
 }
 
+static void projectile_sound(const projectile *p, int type, int material)
+{
+    if (p->kind == PROJ_TURRET) type = HALO_SOUND_TURRET;
+    if (type >= 0) {
+        halo_projectile_sound(type, material, p->x, p->y, p->z);
+    } else if (p->kind == PROJ_OVERCHARGE && material < HALO_MAT_COUNT) {
+        /* The GBA combat path plays the stock plasma cue on charged-bolt wall strikes. */
+        halo_world_sound(HALO_WAVE_IMPACT_PLASMA, p->x, p->y, p->z, HALO_WORLD_IMPACT);
+    }
+}
+
 static void stick_grenade(projectile *p, int victim)
 {
     attach_projectile(p, victim);
     sim_effect(p->x, p->y, p->z, HALO_PLASMA_STICK_FX);
-    if (p->owner == link_player() || victim == link_player()) halo_queue_sound(HALO_WAVE_PLASMA_STICK);
+    halo_world_sound(HALO_WAVE_PLASMA_STICK, p->x, p->y, p->z, HALO_WORLD_IMPACT);
 }
 
 static void projectile_hit(projectile *p, int victim)
@@ -1647,6 +1671,8 @@ static void projectile_hit(projectile *p, int victim)
     actor *a = &game.actors[victim];
     int id;
 
+    projectile_sound(p, projectile_material_type(p->kind),
+                     a->shield > 0 ? HALO_SOUND_SHIELD : HALO_SOUND_ARMOR);
     switch (p->kind) {
     case PROJ_ROCKET:
     case PROJ_BOMB:
@@ -1672,7 +1698,7 @@ static void projectile_hit(projectile *p, int victim)
                 if (q->kind == PROJ_SWARM && q->attached == victim) q->kind = PROJ_NONE;
             }
             sim_splash(p->x, p->y, p->z, 3 * FX_ONE, 60, p->owner, HALO_NEEDLE_SUPER_FX);
-            if (p->owner == link_player() || victim == link_player()) halo_queue_sound(HALO_WAVE_NEEDLER_SUPERCOMBINE);
+            halo_world_sound(HALO_WAVE_NEEDLER_SUPERCOMBINE, p->x, p->y, p->z, HALO_WORLD_BLAST);
         }
         return;
     }
@@ -1750,7 +1776,7 @@ static void proj_tick(void)
                 if (p->attached >= 0)
                     damage_actor(p->attached, p->owner, p->damage, 100, halo_weapon_rules[HALO_W_NEEDLER].camo_hit);
                 sim_effect(p->x, p->y, p->z, HALO_NEEDLE_POP_FX);
-                if (p->owner == link_player() || p->attached == link_player()) halo_queue_sound(HALO_WAVE_NEEDLER_POP);
+                halo_world_sound(HALO_WAVE_NEEDLER_POP, p->x, p->y, p->z, HALO_WORLD_IMPACT);
             }
             if (p->kind == PROJ_MINE || p->kind == PROJ_FRAG) proj_explode(p);
             p->kind = PROJ_NONE;
@@ -1774,7 +1800,7 @@ static void proj_tick(void)
         step[0] = p->vx; step[1] = p->vy; step[2] = p->vz;
         to[0] = from[0] + step[0]; to[1] = from[1] + step[1]; to[2] = from[2] + step[2];
         material_type = projectile_material_type(p->kind);
-        if (material_type >= 0) {
+        if (material_type >= 0 || p->kind == PROJ_TURRET) {
             material = world_weapon_ray(from, to, &wall_at);
             wall = material >= 0;
         } else {
@@ -1789,6 +1815,7 @@ static void proj_tick(void)
         if (hit >= 0) {
             projectile_hit(p, hit);
         } else if (wall) {
+            projectile_sound(p, material_type, material);
             switch (p->kind) {
             case PROJ_ROCKET:
             case PROJ_BOMB:
@@ -1800,6 +1827,7 @@ static void proj_tick(void)
                 stick_grenade(p, -1);
                 break;
             case PROJ_FRAG:
+                halo_world_sound(HALO_WAVE_FRAG_BOUNCE, p->x, p->y, p->z, HALO_WORLD_IMPACT);
                 p->vx = -(p->vx >> 1);
                 p->vy = -(p->vy >> 1);
                 p->vz = -(p->vz >> 1);

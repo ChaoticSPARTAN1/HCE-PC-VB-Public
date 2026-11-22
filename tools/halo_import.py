@@ -1206,6 +1206,10 @@ def flag_with_cloth(pole, bitmap, size, shift=0):
 
 ACTOR_ROWS = (("idle", 2), ("walk", 8), ("fire", 4), ("melee", 4),
               ("reload", 4), ("air", 2), ("crouch", 2))
+ACTOR_LEG_ROW = 30
+ACTOR_LEG_PHASES = 4
+ACTOR_MOVE_DIRECTIONS = ("front", "right", "back", "left")
+ACTOR_SPLIT_ROWS = (("idle", 2), ("fire", 4), ("reload", 4))
 SEATED_ROWS = (("HOG_DRIVER", "W-driver"), ("HOG_GUNNER", "W-gunner"),
                ("HOG_RIFLE", "W-passenger rifle"), ("HOG_PISTOL", "W-passenger pistol"),
                ("HOG_MISSILE", "W-passenger missile"), ("GHOST_DRIVER", "G-driver"),
@@ -1461,10 +1465,125 @@ def actor_source_rows(xbox_cache, pc_cache, baked):
     return source_rows
 
 
+def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
+    """Cook the source directional cycles and keep weapon art above each splice."""
+    import bake_soldier_weapons as source
+    import pixel
+    import player_body
+    import soldier
+
+    body = player_body.Body(xbox_cache)
+    drivers = [soldier.Driver(cache) for cache in (xbox_cache, pc_cache)]
+    styles, entries, upper_indices, motion = [], [], [], {}
+    protected = ActorColumns("actor_legs_upper")
+    protected_entries = []
+    for weapon, _ in WEAPONS:
+        driver = drivers[weapon in ("fuel_rod", "flamethrower")]
+        rows = weapon_rows[weapon]
+        move_prefix = rows["walk"]["clip"].rsplit(" ", 1)[0]
+        if move_prefix not in motion:
+            columns = ActorColumns(f"actor_legs_{len(motion)}")
+            cells, keys, sequences = [], [], []
+            for direction in ACTOR_MOVE_DIRECTIONS:
+                name = f"{move_prefix} move-{direction}"
+                duration = driver.clip(name).count
+                samples = [phase * duration // ACTOR_LEG_PHASES for phase in range(ACTOR_LEG_PHASES)]
+                sequences.append(dict(direction=direction, clip=name, duration=duration, frames=samples))
+                for frame in samples:
+                    posed = body.posed(body.grounded(driver.pose(name, frame, ground=False)))
+                    for facing in range(8):
+                        cell, key = source.render_cell(posed, facing, "walk", stem=weapon)
+                        cells.append(cell)
+                        keys.append(key)
+            palette = pixel.build_palette(cells, 48, source.KEYS, keys)
+            style = []
+            for cell, key in zip(cells, keys, strict=True):
+                cell = pixel.apply_palette(cell, palette, key).resize((48, 48), Image.Resampling.NEAREST)
+                pixels = shade_image(cell)
+                pixels[:ACTOR_LEG_ROW] = 0
+                if not pixels.any():
+                    raise ValueError(f"Empty source locomotion legs: {move_prefix}")
+                style.append(columns.add(pixels))
+            motion[move_prefix] = dict(
+                style=len(motion), model=body.model.name, graph=driver.graph.name, cache=driver.cache.name,
+                sequences=sequences, column_bytes=columns.emit(parts))
+            entries.extend(style)
+        styles.append(motion[move_prefix]["style"])
+
+        stem = "plasma_cannon" if weapon == "fuel_rod" else weapon.replace("_", " ")
+        held, trigger = source.weapon_parts(driver.cache, stem)
+        aim = source.weapon_parts.aim
+        indices = []
+        for state, count in ACTOR_SPLIT_ROWS:
+            info = rows[state]
+            clip_name = info["clip"] or rows["idle"]["clip"]
+            try:
+                clip = driver.clip(clip_name)
+            except ValueError:
+                clip = driver.replacement(clip_name)
+            if len(info["frames"]) != count:
+                raise ValueError(f"Unexpected {weapon} {state} splice frame count")
+            for sample, frame in enumerate(info["frames"]):
+                if isinstance(clip, source.halo.Overlay):
+                    posed = driver.pose_replaced(rows["idle"]["clip"], 0, clip_name, frame, ground=False)
+                else:
+                    posed = driver.pose(clip_name, frame, ground=False)
+                hand = body.hand_matrix(body.grounded(posed))
+                held_parts = [soldier.transform_part4(part, hand) for part in held]
+                marker = source.halo.transform_point(hand, trigger) if trigger and state == "fire" else None
+                facing_aim = source.halo.transform_vector(hand, aim) if state == "fire" else None
+                flash = source.MUZZLE_FLASH.get(stem) if state == "fire" else None
+                frame_indices = []
+                for facing in range(8):
+                    cell, _ = source.render_cell(held_parts, facing, state, marker, flash, driver.cache,
+                                                 aim=facing_aim, stem=stem)
+                    alpha = np.asarray(cell.resize((48, 48), Image.Resampling.NEAREST).getchannel("A"))
+                    keep = alpha[ACTOR_LEG_ROW:] >= 128
+                    original = upper_cells[weapon, state, sample, facing]
+                    foreground = np.where(keep, original[ACTOR_LEG_ROW:], 0)
+                    index = 0
+                    if foreground.any():
+                        # Retain the authored weapon and flash pixel by pixel so a
+                        # down-pitched weapon cannot hide an entire moving leg.
+                        upper = original.copy()
+                        upper[ACTOR_LEG_ROW:] = foreground
+                        protected_entries.append(protected.add(upper))
+                        index = len(protected_entries)
+                    frame_indices.append(index)
+                indices.append(frame_indices)
+        upper_indices.append(indices)
+
+    offset, definitions = 0, []
+    for state, count in ACTOR_SPLIT_ROWS:
+        definitions.append(f"#define HALO_ACTOR_SPLIT_{state.upper()} {offset}")
+        offset += count
+    parts.append("const vbe_sprite halo_actor_leg_sprites[] = {\n" + ",\n".join(entries) + "};\n")
+    protected_bytes = protected.emit(parts)
+    parts.append("const vbe_sprite halo_actor_leg_uppers[] = {\n" + ",\n".join(protected_entries) + "};\n")
+    parts.append("const uint8_t halo_actor_leg_styles[WEAPON_COUNT] = {"
+                 + ",".join(map(str, styles)) + "};\n")
+    durations = (",".join(str(row["duration"]) for row in style["sequences"]) for style in motion.values())
+    parts.append(f"const uint8_t halo_actor_leg_source_frames[{len(motion)}][4] = {{"
+                 + ",".join("{" + row + "}" for row in durations) + "};\n")
+    parts.append(f"const uint16_t halo_actor_leg_upper_index[WEAPON_COUNT][{offset}][8] = {{"
+                 + ",".join("{" + ",".join("{" + ",".join(map(str, row)) + "}" for row in weapon) + "}"
+                            for weapon in upper_indices) + "};\n")
+    definitions.extend((f"#define HALO_ACTOR_LEG_ROW {ACTOR_LEG_ROW}",
+                        f"#define HALO_ACTOR_LEG_PHASES {ACTOR_LEG_PHASES}",
+                        "extern const vbe_sprite halo_actor_leg_sprites[];",
+                        "extern const vbe_sprite halo_actor_leg_uppers[];",
+                        "extern const uint8_t halo_actor_leg_styles[WEAPON_COUNT];",
+                        f"extern const uint8_t halo_actor_leg_source_frames[{len(motion)}][4];",
+                        f"extern const uint16_t halo_actor_leg_upper_index[WEAPON_COUNT][{offset}][8];"))
+    return definitions, dict(split_row=ACTOR_LEG_ROW, styles=motion, protected_cells=len(protected_entries),
+                             protected_column_bytes=protected_bytes)
+
+
 def actor_art(baked, output, used, parts, xbox_cache, pc_cache):
     """Keep a fixed source anchor and share identical column runs within each sheet."""
     entries = []
     receipt = {}
+    upper_cells = {}
     timing = []
     side = 48
     source_rows = actor_source_rows(xbox_cache, pc_cache, baked)
@@ -1502,6 +1621,8 @@ def actor_art(baked, output, used, parts, xbox_cache, pc_cache):
                         if not shades.any():
                             raise ValueError(f"Empty {weapon} {state} frame {frame} facing {facing}")
                         entries.append(columns.add(shades))
+                        if state in ("idle", "fire", "reload"):
+                            upper_cells[weapon, state, frame, facing] = shades
         receipt[weapon] = dict(sheet=path.name, cell=[side, side], facings=8, rows=frames,
                                source_graph_actions=actions, regenerated=list(regenerated),
                                column_bytes=columns.emit(parts))
@@ -1533,6 +1654,9 @@ def actor_art(baked, output, used, parts, xbox_cache, pc_cache):
     definitions.append("extern const uint8_t halo_actor_source_frames[WEAPON_COUNT][3];")
     parts.append("const uint8_t halo_actor_source_frames[WEAPON_COUNT][3] = {" +
                  ",".join("{" + ",".join(map(str, row[:3])) + "}" for row in timing) + "};\n")
+    locomotion_definitions, receipt["locomotion"] = actor_locomotion_art(
+        xbox_cache, pc_cache, {weapon: receipt[weapon]["rows"] for weapon, _ in WEAPONS}, upper_cells, parts)
+    definitions.extend(locomotion_definitions)
     seated_definitions, receipt["seated"] = seated_art(baked, used, parts)
     definitions.extend(seated_definitions)
     passenger_definitions, receipt["passengers"] = rider_source_art(xbox_cache, pc_cache, baked, parts)
@@ -2458,10 +2582,71 @@ def vehicle_engine_loops(baked, used, blob):
     return rows, dict(rate=5000, sample_bits=4, bytes=len(blob)-start, tracks=receipts)
 
 
-def audio(baked, output, used, source_cache, gba, tank_cache=None):
+def source_impact_audio(cache, turret_cache, tags_to_cues):
+    """Resolve sound parts from the same projectile material responses used for impact art."""
+    from bindings import effect_sounds
+
+    # Rows follow HALO_IMPACT_* and the audio-only turret row. Columns follow
+    # HALO_MAT_* plus the cyborg armor and energy shield material responses.
+    ghost = r"vehicles\ghost\ghost bolt"
+    banshee = r"vehicles\banshee\banshee bolt"
+    projectiles = (
+        r"weapons\pistol\bullet", r"weapons\assault rifle\bullet",
+        r"weapons\sniper rifle\sniper bullet", r"weapons\shotgun\pellet",
+        r"vehicles\warthog\bullet", r"vehicles\scorpion\bullet",
+        r"weapons\plasma rifle\bolt", r"weapons\plasma pistol\bolt",
+        ghost, r"weapons\needler\needle",
+        r"vehicles\c gun turret\mp gun turret",
+        banshee,
+    )
+    materials = ((0,), (1,), (2,), (5, 6, 7), (28,), (29,), (21,), (22,))
+    table, receipts = [], {}
+    for index, path in enumerate(projectiles):
+        source = turret_cache if index >= len(projectiles) - 2 else cache
+        projectile = source.tag("proj", path)
+        fields = source.fields("Projectile")
+        responses = source.block(projectile.address + fields["projectile material response"],
+                                 "ProjectileMaterialResponse", 40)
+        default = source.fields("ProjectileMaterialResponse")["default effect"]
+        row, bindings = [], []
+        for indices in materials:
+            sounds, effects = set(), []
+            for material in indices:
+                effect = source.dependency(responses[material] + default)
+                tags = tuple(sound.name for sound in effect_sounds(source, effect)) if effect else ()
+                sounds.add(tags)
+                effects.append(effect.name if effect else None)
+            if len(sounds) != 1 or len(next(iter(sounds))) > 1:
+                raise ValueError(f"Ambiguous source impact audio: {path}, materials {indices}")
+            tag = next(iter(sounds))
+            row.append(tags_to_cues[tag[0]] if tag else -1)
+            bindings.append(dict(materials=indices, effects=effects, cue=row[-1]))
+        # The packed collision data can identify a solid without classifying its material.
+        receipts[path] = dict(cache=source.name, responses=bindings, unknown_material_cue=row[0])
+        if path == banshee:
+            if [row[0], *row] != table[projectiles.index(ghost)]:
+                raise ValueError("Banshee and Ghost bolt impact audio no longer share a table row")
+            receipts[path]["shares_table_row"] = ghost
+        else:
+            table.append([row[0], *row])
+    return table, receipts
+
+
+def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_caches=None, pc_maps=None):
     sys.path.insert(0, str(gba / "tools/bake/audio"))
     from bindings import effect_sounds
     import xbox_sound
+
+    caches = {cache.name: cache for cache in (source_cache, tank_cache) if cache is not None}
+    caches.update(spatial_caches or {})
+    if pc_maps is not None:
+        from pcmap import PCCache
+        caches["pc:dangercanyon"] = PCCache("dangercanyon", folder=pc_maps)
+
+    def named_cache(name):
+        if name not in caches:
+            caches[name] = xbox_sound.cache(name)
+        return caches[name]
 
     source_cues = {
         "ctf_start": r"sound\dialog\multiplayer1\capture_the_flag",
@@ -2537,19 +2722,52 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None):
         if wave_id < 0:
             raise FileNotFoundError(f"Missing source cue: {name}")
         header.append(f"#define HALO_WAVE_{name.upper()} {wave_id}")
+    world_wavs = ("impact_ground", "impact_metal", "impact_plasma", "impact_needle", "melee_hit", "frag_bounce")
+    for name in world_wavs:
+        wave_id = cue(name)
+        if wave_id < 0:
+            raise FileNotFoundError(f"Missing source cue: {name}")
+        header.append(f"#define HALO_WAVE_{name.upper()} {wave_id}")
+    impact_tags = {
+        "impact_stone": r"sound\sfx\impulse\impacts\granhit",
+        "impact_water": r"sound\sfx\impulse\impacts\ar_water",
+        "impact_warthog_dirt": r"sound\sfx\impulse\impacts\med_dirthits",
+    }
+    names.extend(impact_tags)
+    events_path = baked / "audio/manifest.json"
+    used.add(events_path)
+    events = read_json(events_path)["events"]
+    impact_index = {events[name]["source_tag"]: names.index(name) for name in world_wavs[:4]}
+    impact_index.update({tag: names.index(name) for name, tag in impact_tags.items()})
+    impact_table, impact_receipt = source_impact_audio(named_cache("beavercreek"),
+                                                        named_cache("deathisland"), impact_index)
+    world_names = set(world_wavs) | impact_tags.keys()
+    world_names.update(names[row[0]] for row in bindings if row[0] >= 0)
+    world_names.update(name for name in names
+                       if name.startswith("explode_") or name.startswith("vehicle_") and "_fire_" in name)
+    world_names.update(("fire_plasma_pistol_overcharge", "flame_loop", "needler_pop", "needler_supercombine",
+                        "plasma_stick", "tank_shell_impact"))
     if len(names) > 128:
         raise ValueError("The Virtual Boy PCM completion table supports up to 128 cues")
     (output / "halo_sound_ids.h").write_text("\n".join(header) + "\n", encoding="ascii")
     rows = []
     blob = bytearray()
     source_receipts = {}
+    world_receipts, ranges = {}, []
     for name in names:
-        if name in source_cues or name in tank_cues:
-            cache, path = (tank_cache, tank_cues[name]) if name in tank_cues else (source_cache, source_cues[name])
+        if name in source_cues or name in tank_cues or name in impact_tags:
+            if name in tank_cues:
+                cache, path = tank_cache, tank_cues[name]
+            elif name in impact_tags:
+                cache, path = named_cache("beavercreek"), impact_tags[name]
+            else:
+                cache, path = source_cache, source_cues[name]
             tag = xbox_sound.SoundTag(cache, path)
             pcm = np.asarray(xbox_sound.fold_mono(tag.decode(0)), dtype=np.float64)
             clip = pcm4(pcm, tag.rate, 12, minimum_peak=5)
-            source_receipts[name] = dict(tag=path, raw_sha256=hashlib.sha256(tag.raw(0)).hexdigest())
+            raw_sha = hashlib.sha256(tag.raw(0)).hexdigest()
+            source_receipts[name] = dict(tag=path, raw_sha256=raw_sha)
+            spatial_source = dict(source_cache=cache.name, source_tag=path, source_sha256=raw_sha, permutation=0)
         else:
             path = baked / "audio" / (name + ".wav")
             used.add(path)
@@ -2558,12 +2776,36 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None):
                     raise ValueError(f"Unsupported reference WAV format: {path.name}")
                 data = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.uint8).astype(np.float64)
                 clip = pcm4((data - 128) / 128, wav.getframerate(), 12, minimum_peak=5)
+            if name in world_names:
+                event = events[name]
+                if sha(path) != event["file_sha256"]:
+                    raise ValueError(f"World audio WAV differs from its source receipt: {name}")
+                spatial_source = {key: event[key] for key in
+                                  ("source_cache", "source_tag", "source_sha256", "permutation", "file_sha256")}
         audible = np.flatnonzero(np.frombuffer(clip, dtype=np.uint8) != 0x88)
         if not audible.size:
             raise ValueError(f"Silent PCM cue: {name}")
         # Keep the full audible cue and 10 ms of silence at each end.
         clip = clip[max(0, audible[0] - 25):audible[-1] + 26]
         rows.append((len(blob), 2 * len(clip)))
+        if name in world_names:
+            authored_cache = named_cache(spatial_source["source_cache"])
+            sound = authored_cache.tag("snd!", spatial_source["source_tag"])
+            if "file_sha256" in spatial_source:
+                samples = xbox_sound.SoundTag(authored_cache, sound.name).raw(spatial_source["permutation"])
+                if hashlib.sha256(samples).hexdigest() != spatial_source["source_sha256"]:
+                    raise ValueError(f"World audio source differs from its baked permutation: {name}")
+            authored = authored_cache.value(sound.address, "Sound", "minimum distance", "<2f")
+            # Zero fields use the GBA event mixer falloff: volume=64-dist_q8/128.
+            bounds = tuple(round(distance * SCALE * 16) for distance in (authored if any(authored) else (0, 32)))
+            if not 0 <= bounds[0] < bounds[1] <= 0xffff:
+                raise ValueError(f"Invalid sound distance bounds for {name}: {authored}")
+            ranges.append(bounds)
+            world_receipts[name] = dict(**spatial_source, authored_distance=authored,
+                                        distance_q4=bounds, pcm_sha256=hashlib.sha256(clip).hexdigest(),
+                                        offset=len(blob), samples=2 * len(clip), cue=len(rows)-1)
+        else:
+            ranges.append((0, 0))
         blob.extend(clip)
     loops, engine_receipt = vehicle_engine_loops(baked, used, blob)
     (output / "combat_audio.bin").write_bytes(blob)
@@ -2571,12 +2813,18 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None):
     content += ''.join(f"    {{{offset},{samples}}},\n" for offset, samples in rows)
     content += "};\nconst int8_t halo_weapon_waves[][4] = {\n"
     content += "".join("    {" + ",".join(map(str, row)) + "},\n" for row in bindings)
+    content += "};\nconst uint16_t halo_world_ranges[][2] = {\n"
+    content += "".join(f"    {{{near},{far}}},\n" for near, far in ranges)
+    content += "};\nconst int8_t halo_impact_waves[][9] = {\n"
+    content += "".join("    {" + ",".join(map(str, row)) + "},\n" for row in impact_table)
     content += "};\nconst uint32_t halo_engine_pcm[][4] = {\n"
     content += "".join("    {" + ",".join(map(str, row)) + "},\n" for row in loops)
     (output / "halo_waves.c").write_text(content + '};\n', encoding="ascii")
     return names, dict(rate=5000, sample_bits=4, bytes=len(blob),
                        samples={name: row[1] for name, row in zip(names, rows)},
                        match_cache_cues=source_receipts,
+                       world_audio=dict(cues=world_receipts, projectile_responses=impact_receipt,
+                                        gba_charged_bolt_wall_impact="impact_plasma"),
                        vehicle_engine_loops=engine_receipt,
                        sha256=hashlib.sha256(blob).hexdigest())
 
@@ -2964,9 +3212,11 @@ def generate(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, output, playable
         sources.cache_path = lookup
     lookup = sources.cache_path
     try:
-        sources.cache_path = lambda name: cache if name == "beavercreek" else pc_weapon_cache
+        sources.cache_path = lambda name: {"beavercreek": cache, "dangercanyon": pc_weapon_cache,
+                                           "deathisland": pc_v5_maps / "deathisland.map"}[name]
         hud_xbox_cache = halo.Cache("beavercreek")
         hud_pc_cache = halo.Cache("dangercanyon")
+        audio_pc_cache = halo.Cache("deathisland")
     finally:
         sources.cache_path = lookup
     frames, actor_frames, gun_packing, flag_cloth, effects_receipt = art(
@@ -2978,7 +3228,8 @@ def generate(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, output, playable
     used.update((baked / "sprites/flame_source.json", baked / "sprites/flame.png"))
     used.update(baked / "weapons" / name for name in ("reload.json", "reload_magazines.json"))
     used.add(baked / "vehicles/vehicles.json")
-    audio_names, combat_audio = audio(baked, output, used, source_cache, gba, tank_cache)
+    audio_names, combat_audio = audio(baked, output, used, source_cache, gba, tank_cache, pc_maps=pc_maps,
+                                     spatial_caches={c.name: c for c in (hud_xbox_cache, hud_pc_cache, audio_pc_cache)})
     lookup = sources.cache_path
     try:
         sources.cache_path = lambda name: cache

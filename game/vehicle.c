@@ -435,7 +435,7 @@ static void fire_gun(int index, vehicle *v, const vehicle_def *d, int shooter)
         v->cool = HALO_HOG_SHOT;
         if (++v->fired == HALO_HOG_ROUNDS) v->cool = HALO_HOG_CHAMBER;
         if (shooter == link_player()) ++game.player_shots;
-        halo_queue_sound(HALO_WAVE_VEHICLE_RWARTHOG_FIRE_0);
+        halo_fire_sound(shooter, HALO_WAVE_VEHICLE_RWARTHOG_FIRE_0, from[0], from[1], from[2]);
 #endif
         sim_launch(shooter, PROJ_ROCKET, from, dir, w->speed, w->damage, w->splash, 4 * TICK_HZ);
         game.sfx_flags |= SFX_HEAVY;
@@ -483,8 +483,8 @@ static void alien_shot(vehicle *v, int driver, const int32_t muzzle[3], int fuel
         }
     }
     if (driver == link_player()) ++game.player_shots;
-    halo_queue_sound(fuel ? HALO_WAVE_VEHICLE_BANSHEE_FIRE_1 : banshee ? HALO_WAVE_VEHICLE_BANSHEE_FIRE_0 :
-                     HALO_WAVE_VEHICLE_GHOST_FIRE_0);
+    halo_fire_sound(driver, fuel ? HALO_WAVE_VEHICLE_BANSHEE_FIRE_1 : banshee ? HALO_WAVE_VEHICLE_BANSHEE_FIRE_0 :
+                    HALO_WAVE_VEHICLE_GHOST_FIRE_0, from[0], from[1], from[2]);
 }
 
 static void alien_plasma(vehicle *v, int driver, const actor_cmd *cmd)
@@ -692,7 +692,7 @@ static void warthog_gun(vehicle *v, int shooter, unsigned buttons)
     if (!world_ray(pivot, from, &hit))
         sim_launch(shooter, kind, from, dir, HALO_WARTHOG_BULLET_SPEED, HALO_WARTHOG_DAMAGE, 0, 2 * TICK_HZ);
     if (shooter == link_player()) ++game.player_shots;
-    halo_queue_sound(HALO_WAVE_VEHICLE_WARTHOG_FIRE_0);
+    halo_fire_sound(shooter, HALO_WAVE_VEHICLE_WARTHOG_FIRE_0, from[0], from[1], from[2]);
 }
 
 static void turret_tick(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
@@ -739,7 +739,7 @@ static void turret_tick(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
                   ((v->fired % HALO_TURRET_ROF) * TICK_HZ) / HALO_TURRET_ROF;
         if (++v->fired == 3 * HALO_TURRET_ROF) v->fired = 0;
         if (shooter == link_player()) ++game.player_shots;
-        halo_queue_sound(HALO_WAVE_VEHICLE_TURRET_FIRE_0);
+        halo_fire_sound(shooter, HALO_WAVE_VEHICLE_TURRET_FIRE_0, from[0], from[1], from[2]);
     }
 }
 
@@ -790,10 +790,9 @@ static void scorpion_shot(vehicle *v, int driver, int coax)
         sim_launch(driver, PROJ_TANK_SHELL, from, dir, HALO_SCORPION_SHELL_SPEED,
                    HALO_SCORPION_SHELL_DAMAGE, HALO_SCORPION_SHELL_RADIUS, HALO_SCORPION_SHELL_LIFE);
     }
-    if (driver == link_player()) {
-        ++game.player_shots;
-        halo_queue_sound(coax ? HALO_WAVE_VEHICLE_SCORPION_FIRE_1 : HALO_WAVE_VEHICLE_SCORPION_FIRE_0);
-    }
+    if (driver == link_player()) ++game.player_shots;
+    halo_fire_sound(driver, coax ? HALO_WAVE_VEHICLE_SCORPION_FIRE_1 : HALO_WAVE_VEHICLE_SCORPION_FIRE_0,
+                    from[0], from[1], from[2]);
 }
 
 static void scorpion_tick(int index, vehicle *v, const vehicle_def *d, const actor_cmd *cmds)

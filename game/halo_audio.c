@@ -5,6 +5,8 @@ extern const uint8_t halo_combat_pcm[];
 extern const uint32_t halo_effect_pcm[][2];
 extern const int8_t halo_weapon_waves[][4];
 extern const uint32_t halo_engine_pcm[][4];
+extern const uint16_t halo_world_ranges[][2];
+extern const int8_t halo_impact_waves[][HALO_MAT_COUNT + 2];
 static int pending_cue = -1;
 static int pending_priority;
 static int pending_feedback = -1;
@@ -16,8 +18,19 @@ static uint8_t weapon_sequence[4], sequence_head, sequence_count, sequence_playi
 static uint8_t deferred_reload;
 static int music_on;
 static uint32_t flame_at;
-static int flame_active, flame_seen;
+static unsigned flame_active, flame_pending_gain;
 static uint8_t engine_slot; /* Current vehicle index plus one, or zero. */
+
+typedef struct {
+    uint32_t tick;
+    uint8_t cue, gain, weight;
+} world_sound;
+
+/* Keep one recent shot and one recent impact. Pellets can share a single report. */
+static world_sound world_pending[2];
+static int world_last = HALO_WORLD_IMPACT;
+enum { WORLD_QUEUE_TICKS = 3 };
+volatile uint32_t halo_world_audio_events, halo_last_world_wave;
 
 static void queue(unsigned cue, int priority)
 {
@@ -62,24 +75,107 @@ void halo_weapon_sound(int weapon, int action)
     else queue((unsigned)cue, action == HALO_SOUND_RELOAD ? 3 : 2);
 }
 
-void halo_flame_audio(void)
+static unsigned world_gain(unsigned cue, fx x, fx y, fx z)
 {
-    const uint32_t *sample = halo_effect_pcm[HALO_WAVE_FLAME_LOOP];
+    const actor *listener = &game.actors[link_player()];
+    const uint16_t *range = halo_world_ranges[cue];
+    unsigned distance = (unsigned)fx_dist3d(x - listener->x, y - listener->y, z - listener->z) >> 12;
+    unsigned volume;
 
-    if (!flame_active) {
-        queue(HALO_WAVE_FLAME_START, 2);
-        /* A brief ignition followed by the source stream recording. */
-        plat_flame_loop(halo_combat_pcm + sample[0], sample[1], 5000 / 8);
-        flame_active = 1;
+    if (distance >= range[1]) return 0;
+    if (distance <= range[0]) return 12;
+    volume = (range[1] - distance) * 64 / (range[1] - range[0]);
+    return volume > 4 ? (volume * 12 + 32) >> 6 : 0;
+}
+
+void halo_world_sound(unsigned cue, fx x, fx y, fx z, int kind)
+{
+    unsigned gain = world_gain(cue, x, y, z);
+    unsigned weight = gain + (kind == HALO_WORLD_BLAST ? 16 : 0);
+    world_sound *slot = &world_pending[kind == HALO_WORLD_FIRE];
+
+    if (!gain) return;
+    if (game.tick - slot->tick <= WORLD_QUEUE_TICKS && slot->weight >= weight) return;
+    *slot = (world_sound){game.tick, (uint8_t)cue, (uint8_t)gain, (uint8_t)weight};
+}
+
+void halo_fire_sound(int owner, unsigned cue, fx x, fx y, fx z)
+{
+    if (owner == link_player()) queue(cue, 2);
+    else halo_world_sound(cue, x, y, z, HALO_WORLD_FIRE);
+}
+
+void halo_weapon_fire(int owner, int weapon)
+{
+    const actor *source = &game.actors[owner];
+    int cue = halo_weapon_waves[weapon][HALO_SOUND_FIRE];
+
+    if (weapon == HALO_W_FLAMETHROWER) halo_flame_audio(owner);
+    else if (cue >= 0) halo_fire_sound(owner, (unsigned)cue, source->x, source->y, source->z);
+}
+
+void halo_projectile_sound(int type, int material, fx x, fx y, fx z)
+{
+    int cue = halo_impact_waves[type][material];
+
+    if (cue >= 0) halo_world_sound((unsigned)cue, x, y, z, HALO_WORLD_IMPACT);
+}
+
+static void world_audio_tick(void)
+{
+    world_sound *slot;
+    const uint32_t *sample;
+    int next;
+
+    for (int i = 0; i < 2; ++i)
+        if (game.tick - world_pending[i].tick > WORLD_QUEUE_TICKS) world_pending[i].weight = 0;
+    if (!world_pending[0].weight && !world_pending[1].weight) return;
+    /* Give the attack at least 80 ms on the actual DAC clock, including catch-up ticks. */
+    if (plat_world_elapsed() < 400) return;
+    next = world_pending[HALO_WORLD_FIRE].weight &&
+           (!world_pending[HALO_WORLD_IMPACT].weight || world_last == HALO_WORLD_IMPACT);
+    world_last = next;
+    slot = &world_pending[next];
+    sample = halo_effect_pcm[slot->cue];
+    plat_world_play(halo_combat_pcm + sample[0], sample[1], slot->gain);
+    halo_last_world_wave = slot->cue;
+    ++halo_world_audio_events;
+    slot->weight = 0;
+}
+
+void halo_flame_audio(int owner)
+{
+    const actor *source = &game.actors[owner];
+    unsigned gain = owner == link_player() ? 16 : world_gain(HALO_WAVE_FLAME_LOOP, source->x, source->y, source->z);
+
+    if (gain > flame_pending_gain) flame_pending_gain = gain;
+}
+
+static void flame_audio_tick(void)
+{
+    unsigned gain = flame_pending_gain;
+
+    flame_pending_gain = 0;
+    if (gain) {
+        plat_flame_gain(gain);
+        if (!flame_active || (gain == 16 && flame_active != 16)) {
+            const uint32_t *sample = halo_effect_pcm[HALO_WAVE_FLAME_LOOP];
+            if (gain == 16) queue(HALO_WAVE_FLAME_START, 2);
+            /* Preserve the local ignition lead-in. A remote stream uses its source loop. */
+            plat_flame_loop(halo_combat_pcm + sample[0], sample[1], gain == 16 ? 5000 / 8 : 0);
+        }
+        flame_active = gain;
+        flame_at = game.tick;
+    } else if (flame_active && game.tick - flame_at >= 6) {
+        halo_flame_stop();
     }
-    flame_seen = 1;
-    flame_at = game.tick;
 }
 
 void halo_flame_stop(void)
 {
+    flame_pending_gain = 0;
     if (!flame_active) return;
-    flame_active = flame_seen = 0;
+    flame_active = 0;
     plat_flame_loop(0, 0, 0);
 }
 
@@ -125,7 +221,8 @@ void audio_init(void)
 
     plat_vsu_write(0x580, 1);
     plat_wave_write(4, dc);
-    for (base = 0x400; base <= 0x4c0; base += 0x40) {
+    plat_vsu_write(0x51c, 0); /* Channel 5 uses the same fixed wave as other PCM voices. */
+    for (base = 0x400; base <= 0x500; base += 0x40) {
         plat_vsu_write(base + 4, 0x88);
         plat_vsu_write(base + 8, 0xff);
         plat_vsu_write(base + 12, 7);
@@ -141,6 +238,9 @@ void audio_music(int on)
     halo_flame_stop();
     halo_engine_update(0);
     pending_feedback = -1;
+    world_pending[0].weight = world_pending[1].weight = 0;
+    world_last = HALO_WORLD_IMPACT;
+    plat_world_play(0, 0, 0);
     announcement_head = announcement_count = 0;
     announcement_playing = 0;
     sequence_head = sequence_count = sequence_playing = 0;
@@ -154,14 +254,14 @@ void audio_music(int on)
 
 void audio_tick(uint32_t events)
 {
+    flame_audio_tick();
+    world_audio_tick();
     int cue = pending_cue;
     int priority = pending_priority;
     const uint32_t *sample;
 
     pending_cue = -1;
     pending_priority = 0;
-    if (flame_active && !flame_seen && game.tick - flame_at >= 6) halo_flame_stop();
-    flame_seen = 0;
     if (!announcement_playing || !plat_feedback_busy()) {
         announcement_playing = announcement_count != 0;
         if (announcement_playing) {

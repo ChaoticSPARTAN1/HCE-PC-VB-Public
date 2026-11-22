@@ -411,13 +411,20 @@ void     world_move(fx *x, fx *y, fx *z, fx *vx, fx *vy, fx *vz, fx radius, fx h
 
 #ifdef HALO_IMPORT
 void halo_weapon_sound(int weapon, int action);
+void halo_weapon_fire(int owner, int weapon);
+void halo_fire_sound(int owner, unsigned wave, fx x, fx y, fx z);
+void halo_world_sound(unsigned wave, fx x, fx y, fx z, int kind);
+void halo_projectile_sound(int type, int material, fx x, fx y, fx z);
 void halo_queue_sound(unsigned wave);
 void halo_feedback_sound(unsigned wave);
 void halo_announce(unsigned wave);
-void halo_flame_audio(void);
+void halo_flame_audio(int owner);
 void halo_flame_stop(void);
 void halo_engine_update(int active);
 enum { HALO_SOUND_FIRE, HALO_SOUND_RELOAD, HALO_SOUND_MELEE, HALO_SOUND_VENT };
+enum { HALO_WORLD_IMPACT, HALO_WORLD_FIRE, HALO_WORLD_BLAST };
+enum { HALO_SOUND_ARMOR = HALO_MAT_COUNT, HALO_SOUND_SHIELD };
+#define HALO_SOUND_TURRET HALO_IMPACT_TYPES
 extern const vbe_sprite halo_projectile_sprites[];
 extern const vbe_sprite halo_turret_sprites[];
 extern const vbe_sprite halo_warthog_sprites[];

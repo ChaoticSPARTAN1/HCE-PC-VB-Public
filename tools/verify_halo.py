@@ -111,8 +111,8 @@ def debug_addresses(elf, names=("_status_block", "_back_bank")):
 
 def check_objective_billboards(s, elf, symbol, count_required):
     count_address, boards, sprites = debug_addresses(elf, ("_board_count", "_boards", symbol))
-    # V810 vbe_billboard (32 bytes) and vbe_sprite (16 bytes).
-    billboard = struct.Struct("<5iII B3x")
+    # V810 vbe_billboard (36 bytes) and vbe_sprite (16 bytes).
+    billboard = struct.Struct("<5iII B7x")
     expected = {sprites + i * 16 for i in range(count_required)}
     for _ in range(3):
         s.gdb.stop()
@@ -341,10 +341,36 @@ def check_roster(s, elf, receipt, rows, evidence_dir, back_bank_address):
         rows[name] = evidence
     s.game_press(0x2900, ticks=2)
     before = s.until(lambda state: state["grenade_type"] == 1)
+    explosion_cue = waves.index("explode_plasma")
+    if "world_audio" in receipt.get("combat_audio", {}):
+        count_address, wave_address = debug_addresses(
+            elf, ("_halo_world_audio_events", "_halo_last_world_wave"))
+
+        def read_world_cue():
+            s.gdb.stop()
+            try:
+                count, = struct.unpack("<I", s.gdb.read(count_address, 4))
+                wave, = struct.unpack("<I", s.gdb.read(wave_address, 4))
+                return count, wave
+            finally:
+                s.gdb.run()
+
+        before_count, _ = read_world_cue()
+
+        def detonated(state):
+            count, wave = read_world_cue()
+            if count == before_count or wave != explosion_cue:
+                return False
+            state.update(world_audio_events=count, last_world_wave=wave)
+            return True
+    else:
+        def detonated(state):
+            return state["last_wave"] == explosion_cue
+
     s.game_press(0x20, ticks=3)
     launched = s.until(lambda state: state["projectile"] == 5 and state["plasmas"] == before["plasmas"] - 1, limit=12)
     stuck = s.until(lambda state: state["plasma_sticks"] > before["plasma_sticks"], limit=20)
-    exploded = s.until(lambda state: state["last_wave"] == waves.index("explode_plasma"), limit=35)
+    exploded = s.until(detonated, limit=35)
     s.game_press(0x2a00, ticks=2)
     wrapped = s.until(lambda state: state["weapon"] == 0 and state["alive"])
     return {"launch": launched, "stick": stuck, "detonate": exploded}, wrapped

@@ -66,8 +66,11 @@ static volatile unsigned effect_size, effect_wave;
 volatile uint32_t halo_feedback_samples, halo_feedback_signal;
 static const uint8_t *volatile feedback_pcm;
 static volatile unsigned feedback_size;
+static const uint8_t *volatile world_pcm;
+static volatile unsigned world_cursor, world_size;
+static volatile uint8_t world_levels[16];
 static const uint8_t *volatile flame_pcm;
-static volatile unsigned flame_size, flame_delay;
+static volatile unsigned flame_size, flame_delay, flame_gain = 16;
 volatile uint32_t halo_flame_samples, halo_flame_signal;
 static volatile uint32_t clock_samples;
 static const uint8_t *volatile engine_pcm;
@@ -289,6 +292,12 @@ static unsigned pcm_level(const uint8_t *pcm, unsigned sample)
     return (pcm[sample >> 1] >> ((sample & 1) << 2)) & 15;
 }
 
+/* Keep 8 as the silent DAC level while scaling the signed sample around it. */
+static unsigned pcm_gain(unsigned level, unsigned gain)
+{
+    return (level * gain + 136 - 8 * gain) >> 4;
+}
+
 __attribute__((interrupt_handler)) void plat_music_interrupt(void)
 {
     hw[HW_TCR] = 0;
@@ -333,7 +342,9 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
         } else {
             unsigned index = halo_flame_samples;
             unsigned level = pcm_level(flame_pcm, index);
+            unsigned gain = flame_gain;
 
+            if (gain != 16) level = pcm_gain(level, gain);
             vsu[0x484] = level * 0x11;
             if (level != 8) ++halo_flame_signal;
             halo_flame_samples = index + 1 == flame_size ? 0 : index + 1;
@@ -345,6 +356,16 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
         vsu[0x4c4] = pcm_level(engine_pcm, cursor >> 8) * 0x11;
         cursor += engine_pitch;
         engine_cursor = cursor >= engine_limit ? cursor - engine_limit : cursor;
+    }
+    if (world_size) {
+        unsigned index = world_cursor;
+
+        vsu[0x504] = world_levels[pcm_level(world_pcm, index)];
+        world_cursor = ++index;
+        if (index == world_size) {
+            world_size = 0;
+            vsu[0x504] = 0x88;
+        }
     }
 }
 
@@ -382,7 +403,8 @@ void plat_music_timer(int on)
         set_sample_timer(1);
     } else {
         music_active = 0;
-        if (!effect_size && !feedback_size && !flame_size && !engine_limit) set_sample_timer(0);
+        if (!effect_size && !feedback_size && !flame_size && !engine_limit && !world_size)
+            set_sample_timer(0);
     }
 }
 
@@ -404,13 +426,31 @@ void plat_feedback_play(const uint8_t *pcm, unsigned count)
     feedback_size = 0;
     vsu[0x444] = 0x88;
     if (!count) {
-        if (!effect_size && !flame_size && !engine_limit) set_sample_timer(0);
+        if (!effect_size && !flame_size && !engine_limit && !world_size) set_sample_timer(0);
         return;
     }
     feedback_pcm = pcm;
     halo_feedback_samples = halo_feedback_signal = 0;
     feedback_size = count;
     set_sample_timer(1);
+}
+
+void plat_world_play(const uint8_t *pcm, unsigned count, unsigned gain)
+{
+    world_size = 0;
+    vsu[0x504] = 0x88;
+    if (!count) return;
+    for (unsigned i = 0; i < sizeof world_levels; ++i)
+        world_levels[i] = pcm_gain(i, gain) * 0x11;
+    world_pcm = pcm;
+    world_cursor = 0;
+    world_size = count;
+    set_sample_timer(1);
+}
+
+unsigned plat_world_elapsed(void)
+{
+    return world_size ? world_cursor : UINT32_MAX;
 }
 
 void plat_flame_loop(const uint8_t *pcm, unsigned count, unsigned delay)
@@ -422,7 +462,13 @@ void plat_flame_loop(const uint8_t *pcm, unsigned count, unsigned delay)
     flame_delay = delay;
     flame_size = count;
     if (count) set_sample_timer(1);
-    else if (!music_active && !effect_size && !feedback_size && !engine_limit) set_sample_timer(0);
+    else if (!music_active && !effect_size && !feedback_size && !engine_limit && !world_size)
+        set_sample_timer(0);
+}
+
+void plat_flame_gain(unsigned gain)
+{
+    flame_gain = gain;
 }
 
 void plat_engine_loop(const uint8_t *pcm, unsigned count, unsigned pitch)
@@ -435,7 +481,7 @@ void plat_engine_loop(const uint8_t *pcm, unsigned count, unsigned pitch)
         engine_pitch = pitch;
         engine_limit = count << 8;
         set_sample_timer(1);
-    } else if (!music_active && !effect_size && !feedback_size && !flame_size) {
+    } else if (!music_active && !effect_size && !feedback_size && !flame_size && !world_size) {
         set_sample_timer(0);
     }
 }
@@ -454,7 +500,8 @@ int plat_audio_busy(void)
 {
     int playing = effect_size != 0;
 
-    if (!playing && !music_active && !feedback_size && !flame_size && !engine_limit) set_sample_timer(0);
+    if (!playing && !music_active && !feedback_size && !flame_size && !engine_limit && !world_size)
+        set_sample_timer(0);
     return playing;
 }
 #endif

@@ -1728,12 +1728,9 @@ static void sprite_run(int32_t c, int32_t ya, int32_t yb, const uint8_t *src,
     }
 }
 
-static void draw_billboard(int index)
+static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprite,
+                                 const billboard_projection *p, int32_t sx, int32_t clip_after)
 {
-    const vbe_billboard *b = &bb_list[index];
-    const vbe_sprite *sprite = b->sprite;
-    const billboard_projection *p = &bb_projected[index];
-    int32_t sx = (CX4 + MUL_HI(p->x + eye_dx, p->focal)) >> 4;
     int32_t base = p->base, wpx = p->width, hpx = p->height;
     int32_t c0, c1, c, ustep, vstep, u, left;
 
@@ -1778,14 +1775,15 @@ static void draw_billboard(int index)
             int32_t ya = base - hpx + ((top << 8) / vstep);
             int32_t yb = base - hpx + (((top + len) << 8) / vstep);
 
+            if (ya >= clip_after) break;
             if (yb <= ya) {
                 yb = ya + 1;
             }
-            if (ya < 0 || yb > VBE_H) {
+            if (ya < 0 || yb > clip_after) {
                 int32_t skip = ya < 0 ? -ya : 0;
 
                 if (ya < 0) ya = 0;
-                if (yb > VBE_H) yb = VBE_H;
+                if (yb > clip_after) yb = clip_after;
                 if (ya < yb) {
                     sprite_run(c, ya, yb, run + 2, vstep, b->remap,
                                (skip * vstep) >> 8, sprite->packed);
@@ -1799,6 +1797,23 @@ static void draw_billboard(int index)
             }
         }
     }
+}
+
+static void draw_billboard(int index)
+{
+    const vbe_billboard *b = &bb_list[index];
+    const billboard_projection *p = &bb_projected[index];
+    int32_t sx = (CX4 + MUL_HI(p->x + eye_dx, p->focal)) >> 4;
+    int32_t clip_after = VBE_H;
+
+    if (b->split_row) {
+        int32_t step = ((int32_t)b->sprite->h << 8) / p->height;
+        int32_t seam = p->base - p->height + ((b->split_row << 8) / step);
+
+        if (seam < clip_after) clip_after = seam;
+    }
+    if (clip_after > 0) draw_billboard_layer(b, b->sprite, p, sx, clip_after);
+    if (b->lower_sprite) draw_billboard_layer(b, b->lower_sprite, p, sx, VBE_H);
 }
 
 /* Billboards hang off the empty child slot their position falls into. */

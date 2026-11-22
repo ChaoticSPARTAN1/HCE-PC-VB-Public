@@ -213,6 +213,8 @@ typedef struct {
     const uint8_t    *remap;  /* four entries: pixel value to shade */
     uint8_t           flip;
     uint8_t           column_mask; /* zero draws every column, otherwise a repeating 4-bit mask */
+    uint8_t           split_row; /* nonzero clips the main sprite at this source row */
+    const vbe_sprite *lower_sprite; /* optional same-size sprite behind the main sprite */
 } vbe_billboard;
 
 /* The list stays in use until replaced, and must outlive the render calls. */
