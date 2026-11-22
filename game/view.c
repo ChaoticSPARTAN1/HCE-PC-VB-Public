@@ -2,9 +2,36 @@
 #include "game.h"
 #ifdef HALO_IMPORT
 #include "halo_actor_art.h"
+#include "halo_portal_fields.h"
 
 /* Render telemetry is separate from the deterministic match state. */
 uint16_t halo_actor_frames[MAX_ACTORS];
+static uint8_t actor_shots[MAX_ACTORS];
+
+void view_clear_actor_shots(void)
+{
+    unsigned i;
+
+    for (i = 0; i < MAX_ACTORS; ++i) actor_shots[i] = 0;
+}
+
+void view_capture_actor_shots(void)
+{
+    unsigned i;
+
+    for (i = 0; i < MAX_ACTORS; ++i) {
+        const actor *a = &game.actors[i];
+
+        if (!a->alive || a->vehicle >= 0) actor_shots[i] = 0;
+        else if (a->fire_flash == HALO_FIRE_TICKS) {
+            int weapon = a->weapon[a->slot];
+
+            /* A charged bolt has its own projectile effect. It has no
+             * primary-shot muzzle flash in the source firing effect. */
+            actor_shots[i] = weapon == HALO_W_PLASMA_PISTOL && a->charge_release ? 0 : (uint8_t)(weapon + 1);
+        }
+    }
+}
 #endif
 
 static vbe_billboard boards[VBE_MAX_BILLBOARDS];
@@ -166,7 +193,7 @@ static void add_actor(const actor *a, const actor *me)
     const uint8_t *remap = a->team ? remap_bright : allied;
     const vbe_sprite *sprite;
     vbe_billboard *board;
-    int weapon, facing, pose;
+    int weapon, facing, pose, pending_shot;
 #ifdef HALO_ACTOR_LEG_PHASES
     int direction;
     int split_pose = -1;
@@ -207,13 +234,16 @@ static void add_actor(const actor *a, const actor *me)
     }
     weapon = a->weapon[a->slot];
     if (weapon < 0 || weapon >= WEAPON_COUNT) weapon = HALO_W_PISTOL;
+    pending_shot = actor_shots[a - game.actors] == weapon + 1;
 #ifdef HALO_ACTOR_LEG_PHASES
     direction = actor_move_direction(a);
 #endif
     if (a->melee) {
         pose = HALO_ACTOR_MELEE + (MELEE_TIME - a->melee) * 4 / MELEE_TIME;
-    } else if (a->fire_flash) {
-        pose = HALO_ACTOR_FIRE + (HALO_FIRE_TICKS - a->fire_flash) * 4 / HALO_FIRE_TICKS;
+    } else if (pending_shot || (a->fire_flash && (weapon != HALO_W_PLASMA_PISTOL || !a->charge_release))) {
+        /* Match ticks can consume the whole flash between two view draws. */
+        pose = HALO_ACTOR_FIRE + (pending_shot ? 0 :
+            (HALO_FIRE_TICKS - a->fire_flash) * 4 / HALO_FIRE_TICKS);
 #ifdef HALO_ACTOR_LEG_PHASES
         split_pose = HALO_ACTOR_SPLIT_FIRE + pose - HALO_ACTOR_FIRE;
 #endif
@@ -394,6 +424,96 @@ static void add_vehicles(const actor *me, const vbe_camera *cam)
     }
 }
 
+static void draw_portal_field(const vbe_camera *cam, unsigned index)
+{
+    const halo_portal_field *field = &halo_portal_fields[index];
+    const unsigned view = ((fx_atan2(cam->x - field->x, cam->z - field->z) -
+                            256 - field->yaw + 64) & 1023) >> 7;
+    const unsigned phase = ((game.tick + index * 3) >> 3) & 3;
+    vbe_billboard *placed = add(field->x, field->y, field->z,
+                                HALO_PORTAL_FIELD_WIDTH, HALO_PORTAL_FIELD_HEIGHT,
+                                &halo_portal_field_sprites[view][phase], remap_bright, 0);
+
+    if (placed) placed->column_mask = VBE_BILLBOARD_GLOW;
+}
+
+static void add_portal_fields(const vbe_camera *cam)
+{
+    enum { MAX_FIELDS = 2, CENTER_PROBES = 8, SECOND_FIELD_SEARCH = 3, EDGE_FIELDS = 4 };
+    struct { unsigned index; fx depth; } nearby[CENTER_PROBES];
+    const unsigned first = halo_portal_field_offsets[game.setup.arena];
+    const unsigned end = halo_portal_field_offsets[game.setup.arena + 1];
+    const int initial = board_count;
+    const int limit = board_count + MAX_FIELDS < VBE_MAX_BILLBOARDS ?
+                      board_count + MAX_FIELDS : VBE_MAX_BILLBOARDS;
+    const fx from[3] = {cam->x, cam->y, cam->z};
+    fx sy, cy, sp, cp, zx, zz, yx, yz;
+    unsigned i, count = 0, blocked = 0;
+    int32_t hit;
+
+    if (first == end || board_count == limit) return;
+    sy = vbe_sin_q16(cam->yaw);
+    cy = vbe_sin_q16(cam->yaw + 256);
+    sp = vbe_sin_q16(cam->pitch);
+    cp = vbe_sin_q16(cam->pitch + 256);
+    zx = FX_MUL(sy, cp);
+    zz = FX_MUL(cy, cp);
+    yx = -FX_MUL(sy, sp);
+    yz = -FX_MUL(cy, sp);
+    for (i = first; i < end; ++i) {
+        const halo_portal_field *field = &halo_portal_fields[i];
+        const fx dx = field->x - cam->x;
+        const fx dy = field->y - cam->y;
+        const fx dz = field->z - cam->z;
+        const fx depth = FX_MUL(dx, zx) + FX_MUL(dy, sp) + FX_MUL(dz, zz);
+        const fx extent = depth >> cam->zoom_shift;
+        fx x, y, vertical;
+        unsigned slot;
+
+        if (depth < FX_NEAR || depth >= 48 * FX_ONE) continue;
+        if (count == CENTER_PROBES && depth >= nearby[count - 1].depth) continue;
+        x = FX_MUL(dx, cy) - FX_MUL(dz, sy);
+        if (x < -extent - HALO_PORTAL_FIELD_WIDTH || x > extent + HALO_PORTAL_FIELD_WIDTH) continue;
+        y = FX_MUL(dx, yx) + FX_MUL(dy, cp) + FX_MUL(dz, yz);
+        vertical = (extent >> 1) + (extent >> 3) + HALO_PORTAL_FIELD_WIDTH;
+        if (y > vertical || y + HALO_PORTAL_FIELD_HEIGHT < -vertical) continue;
+
+        slot = count == CENTER_PROBES ? count - 1 : count++;
+        while (slot && depth < nearby[slot - 1].depth) {
+            nearby[slot] = nearby[slot - 1];
+            --slot;
+        }
+        nearby[slot].index = i;
+        nearby[slot].depth = depth;
+    }
+    for (i = 0; i < count && board_count < limit; ++i) {
+        const halo_portal_field *field = &halo_portal_fields[nearby[i].index];
+        const fx center[3] = {field->x, field->y + HALO_PORTAL_FIELD_HEIGHT / 2, field->z};
+
+        if (!world_ray(from, center, &hit)) draw_portal_field(cam, nearby[i].index);
+        else blocked |= 1u << i;
+        /* Expand past nearby occluders only until one field can draw. */
+        if (board_count > initial && i + 1 >= SECOND_FIELD_SEARCH) return;
+    }
+    if (board_count > initial) return;
+    /* A doorway edge may hide all centers and leave nearby fields partly
+     * visible. Limit both passes to 16 rays. The BSP clips queued fields. */
+    for (i = 0; i < count && i < EDGE_FIELDS && board_count < limit; ++i) {
+        const halo_portal_field *field = &halo_portal_fields[nearby[i].index];
+        const fx side_x = FX_MUL(cy, HALO_PORTAL_FIELD_WIDTH / 3);
+        const fx side_z = FX_MUL(sy, HALO_PORTAL_FIELD_WIDTH / 3);
+        fx edge[3] = {field->x + side_x, field->y + HALO_PORTAL_FIELD_HEIGHT / 2, field->z - side_z};
+
+        if (!(blocked & (1u << i))) continue;
+        if (world_ray(from, edge, &hit)) {
+            edge[0] = field->x - side_x;
+            edge[2] = field->z + side_z;
+            if (world_ray(from, edge, &hit)) continue;
+        }
+        draw_portal_field(cam, nearby[i].index);
+    }
+}
+
 static void add_pickups(const vbe_camera *cam)
 {
     const fx width = 3 << 14, height = 1 << 15;
@@ -534,6 +654,8 @@ static void build_list(const actor *me, int player, const vbe_camera *cam)
             if (p->kind == PROJ_MINE) sprite = &art_items[11];
             if (p->kind >= PROJ_ROCKET && p->kind <= PROJ_SWARM)
                 sprite = &halo_projectile_sprites[p->kind - PROJ_ROCKET];
+            else if (p->kind == PROJ_HOG_ROCKET)
+                sprite = &halo_projectile_sprites[0];
             if (p->kind == PROJ_WARTHOG || p->kind == PROJ_TANK_COAX) continue;
             if (p->kind == PROJ_WARTHOG_TRACE) sprite = halo_effects[HALO_AR_TRACE_FX].frames;
             else if (p->kind == PROJ_TANK_SHELL || p->kind == PROJ_TANK_COAX_TRACE)
@@ -559,6 +681,7 @@ static void build_list(const actor *me, int player, const vbe_camera *cam)
     }
 #ifdef HALO_IMPORT
     add_vehicles(me, cam);
+    add_portal_fields(cam);
     add_pickups(cam);
 #else
     for (i = 0; i < game.pickup_count; i++) {
@@ -580,6 +703,52 @@ static void build_list(const actor *me, int player, const vbe_camera *cam)
 
 #ifdef HALO_IMPORT
 uint8_t halo_hud_targeted;
+int16_t halo_vehicle_sight_x, halo_vehicle_sight_y;
+static uint32_t chase_tick;
+static fx chase_fraction;
+static int8_t chase_vehicle = -1, chase_player;
+
+static void chase_destination(const vehicle *v, const vbe_camera *cam, fx sy, fx cy, fx at[3])
+{
+    int pitch = ((cam->pitch + 512) & 1023) - 512;
+    int point = pitch + 256;
+    fx local[3];
+
+    if (point < 0) point = 0;
+    if (point >= 512) point = 511;
+    const int32_t (*track)[3] = halo_chase_points[v->kind];
+    const int32_t *lo = track[point >> 6], *hi = track[(point >> 6) + 1];
+    int weight = point & 63;
+
+    for (int i = 0; i < 3; ++i) local[i] = lo[i] + ((hi[i] - lo[i]) * weight >> 6);
+    at[0] = v->x + FX_MUL(cy, local[0]) + FX_MUL(sy, local[2]);
+    at[1] = v->y + local[1];
+    at[2] = v->z - FX_MUL(sy, local[0]) + FX_MUL(cy, local[2]);
+}
+
+static void vehicle_sight_offset(const actor *me, const vbe_camera *cam)
+{
+    fx from[3], dir[3], to[3], hit;
+
+    if (!vehicle_sight(me, from, dir)) return;
+    fx range = halo_vehicle_sight_ranges[game.vehicles[me->vehicle].kind];
+    for (int i = 0; i < 3; ++i) to[i] = from[i] + FX_MUL(dir[i], range);
+    if (world_ray(from, to, &hit))
+        for (int i = 0; i < 3; ++i) to[i] = from[i] + FX_MUL(to[i] - from[i], hit);
+    fx sy = vbe_sin_q16(cam->yaw), cy = vbe_sin_q16(cam->yaw + 256);
+    fx sp = vbe_sin_q16(cam->pitch), cp = vbe_sin_q16(cam->pitch + 256);
+    fx dx = to[0] - cam->x, dy = to[1] - cam->y, dz = to[2] - cam->z;
+    fx side = FX_MUL(dx, cy) - FX_MUL(dz, sy);
+    fx depth = FX_MUL(dx, sy) + FX_MUL(dz, cy);
+    fx up = FX_MUL(dy, cp) - FX_MUL(depth, sp);
+    fx forward = FX_MUL(depth, cp) + FX_MUL(dy, sp);
+    int divisor = forward > FX_ONE / 32 ? forward >> 8 : FX_ONE / 32 >> 8;
+    int x = (side >> 8) * (VBE_W / 2) / divisor;
+    int y = -(up >> 8) * (VBE_W / 2) / divisor;
+
+    halo_vehicle_sight_x = x < -168 ? -168 : x > 168 ? 168 : x;
+    halo_vehicle_sight_y = y < -70 ? -70 : y > 70 ? 70 : y;
+}
 
 static int view_targeted(const vbe_camera *cam, int player, int weapon)
 {
@@ -694,6 +863,8 @@ void view_draw(int player, uint32_t *left, uint32_t *right)
     cam.yaw = (me->yaw16 >> 4) & 1023;
     cam.pitch = (me->pitch16 >> 4) & 1023;
 #ifdef HALO_IMPORT
+    halo_vehicle_sight_x = halo_vehicle_sight_y = 0;
+    if (me->vehicle < 0 || me->seat != SEAT_DRIVER) chase_vehicle = -1;
     if (me->vehicle >= 0) {
         const vehicle *v = &game.vehicles[me->vehicle];
         fx sy = vbe_sin_q16(cam.yaw), cy = vbe_sin_q16(cam.yaw + 256);
@@ -710,31 +881,33 @@ void view_draw(int player, uint32_t *left, uint32_t *right)
             fx camera_y = v->kind == HALO_V_GHOST ? HALO_GHOST_DRIVER_Y : HALO_HOG_CAMERA_Y;
             if (v->kind == HALO_V_BANSHEE) camera_y = HALO_BANSHEE_DRIVER_Y;
             fx from[3] = {v->x, v->y + (turret ? HALO_TURRET_SEAT_Y : camera_y), v->z};
-            fx delta[3] = {-sy * 5, FX_ONE + FX_ONE / 4, -cy * 5};
-            fx to[3];
+            fx to[3], delta[3];
             fx hit, fraction = FX_ONE;
 
-            if (turret) {
-                delta[0] = -sy * 3;
-                delta[2] = -cy * 3;
-            } else if (v->kind == HALO_V_SCORPION) {
-                vehicle_tank_pivot(v, from);
-                delta[0] = -sy * 8;
-                delta[2] = -cy * 8;
-            }
-            to[0] = from[0] + delta[0];
-            to[1] = from[1] + delta[1];
-            to[2] = from[2] + delta[2];
+            if (v->kind == HALO_V_SCORPION) vehicle_tank_pivot(v, from);
+            chase_destination(v, &cam, sy, cy, to);
+            for (int i = 0; i < 3; ++i) delta[i] = to[i] - from[i];
             if (world_ray(from, to, &hit)) fraction = hit > 4096 ? hit - 4096 : 0;
+            /* Curtail immediately at a new obstruction. Ease the retreat back to full distance. */
+            if (chase_vehicle == me->vehicle && chase_player == player && game.tick >= chase_tick &&
+                game.tick - chase_tick < 6) {
+                fx allowed = chase_fraction + (game.tick - chase_tick) * (FX_ONE / 6);
+
+                if (fraction > allowed) fraction = allowed;
+            }
+            chase_vehicle = me->vehicle;
+            chase_player = (int8_t)player;
+            chase_tick = game.tick;
+            chase_fraction = fraction;
             cam.x = from[0] + FX_MUL(delta[0], fraction);
             cam.y = from[1] + FX_MUL(delta[1], fraction);
             cam.z = from[2] + FX_MUL(delta[2], fraction);
-            if (!turret) cam.pitch = (cam.pitch - 24) & 1023;
         } else {
             cam.x = v->x + FX_MUL(sy, HALO_HOG_CAMERA_FORWARD);
             cam.y = v->y + HALO_HOG_CAMERA_Y;
             cam.z = v->z + FX_MUL(cy, HALO_HOG_CAMERA_FORWARD);
         }
+        vehicle_sight_offset(me, &cam);
     }
     cam.eye_half = profile.stereo ? halo_eye_half : 0;
 #else
@@ -754,6 +927,9 @@ void view_draw(int player, uint32_t *left, uint32_t *right)
         cam.y = me->y + (1 << 15);   /* fallen: the view drops to the floor */
     }
     build_list(me, player, &cam);
+#ifdef HALO_IMPORT
+    view_clear_actor_shots();
+#endif
     vbe_set_billboards(boards, board_count);
 #ifdef VBE_RUNTIME_XSHIFT
     vbe_set_render_options(profile.quality & VIDEO_FAST_WORLD, !(profile.quality & VIDEO_HIDE_RING));

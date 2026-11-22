@@ -68,31 +68,28 @@ def bake(output, baked, xbox_cache, pc_cache):
         common._CACHES.update(old_caches)
 
 
-def plasma_pistol_effects(vm, common, halo, pixel):
-    stem = "plasma pistol"
-    cache = common.weapon_cache(stem)
-    weapon, model, graph = common.weapon_fp(cache, stem)
-    vm.set_view_stem(stem)
-    triggers = cache.block(weapon.address + cache.fields("Weapon")["triggers"], "WeaponTrigger", 8)
+def trigger_effect(cache, trigger):
+    entry, = cache.block(trigger + cache.fields("WeaponTrigger")["firing effects"],
+                         "WeaponTriggerFiringEffect", 16)
+    return cache.dependency(entry + cache.fields("WeaponTriggerFiringEffect")["firing effect"], "effe")
 
-    def effect(trigger):
-        entry, = cache.block(trigger + cache.fields("WeaponTrigger")["firing effects"],
-                             "WeaponTriggerFiringEffect", 16)
-        return cache.dependency(entry + cache.fields("WeaponTriggerFiringEffect")["firing effect"], "effe")
 
-    def particles(effect_tag):
-        for event in cache.block(effect_tag.address + cache.fields("Effect")["events"], "EffectEvent", 32):
-            yield from cache.block(event + cache.fields("EffectEvent")["particles"], "EffectParticle", 128)
+def effect_particles(cache, effect):
+    for event in cache.block(effect.address + cache.fields("Effect")["events"], "EffectEvent", 32):
+        yield from cache.block(event + cache.fields("EffectEvent")["particles"], "EffectParticle", 128)
 
-    primary, charged = map(effect, triggers)
+
+def muzzle_layers(cache, effect, first_person, prefixes):
+    """Resolve the active source particles for this camera and firing effect."""
     layers = []
-    for row in particles(primary):
+    excluded = 2 if first_person else 1
+    for row in effect_particles(cache, effect):
         read = lambda field, fmt: cache.value(row, "EffectParticle", field, fmt)
         particle = cache.dependency(row + cache.fields("EffectParticle")["particle type"], "part")
-        if not particle or read("create", "<H") == (2,) or read("count", "<2h")[1] <= 0:
+        if not particle or read("create", "<H") == (excluded,) or read("count", "<2h")[1] <= 0:
             continue
         name = particle.name.rsplit("\\", 1)[-1]
-        if not name.startswith("flash c generic"):
+        if not name.startswith(prefixes):
             continue
         first, count = cache.value(particle.address, "Particle", "first sequence index", "<2h")
         orient, = cache.value(particle.address, "Particle", "orientation", "<H")
@@ -101,7 +98,19 @@ def plasma_pistol_effects(vm, common, halo, pixel):
                            orient=("screen", "parallel", "perpendicular")[orient],
                            r=mean(read("radius", "<2f")), tint=rgb, gain=alpha,
                            offset=read("relative offset", "<3f"), direction=read("relative direction vector", "<3f")))
-    if not layers or any(particles(charged)):
+    return layers
+
+
+def plasma_pistol_effects(vm, common, halo, pixel):
+    stem = "plasma pistol"
+    cache = common.weapon_cache(stem)
+    weapon, model, graph = common.weapon_fp(cache, stem)
+    vm.set_view_stem(stem)
+    triggers = cache.block(weapon.address + cache.fields("Weapon")["triggers"], "WeaponTrigger", 8)
+
+    primary, charged = [trigger_effect(cache, trigger) for trigger in triggers]
+    layers = muzzle_layers(cache, primary, True, ("flash c generic",))
+    if not layers or any(effect_particles(cache, charged)):
         raise ValueError("Unexpected plasma pistol source muzzle emitters")
     # The backward side emitters project away from the barrel in the VB
     # camera. Keep the forward layers, including the central screen flash.
@@ -128,22 +137,26 @@ def plasma_pistol_effects(vm, common, halo, pixel):
     cam, _ = vm.render_screen(vm.posed_frame(cache, model, graph, parts, fire, index))
     save_flash(fire, index, cam, "plasma_pistol_flash", layers)
 
-    # The source charged firing effect contains audio only. Reuse and enlarge
-    # the forward flash textures at the fire-2 launch pose's muzzle.
-    charge_scale = 1.5
-    charge_layers = [dict(layer, r=layer["r"] * charge_scale) for layer in layers]
+    # The charged firing effect contains only audio. The charged bolt carries
+    # its own effect in the world, so the fire-2 viewmodel contains the recoil.
+    bolt = cache.dependency(triggers[1] + cache.fields("WeaponTrigger")["projectile"], "proj")
+    attachments = cache.block(bolt.address + cache.fields("Object")["attachments"], "ObjectAttachment", 16)
+    attachment_type = cache.fields("ObjectAttachment")["type"]
+    spark_effect, = (tag for row in attachments if (tag := cache.dependency(row + attachment_type))
+                     and tag.group_name == "effe")
+    if not muzzle_layers(cache, spark_effect, True, ("plasma overcharge spark",)):
+        raise ValueError("Charged plasma pistol bolt has no source sparks")
     release = cache.clip(graph, "first-person fire-2")
     samples = [round((release.count - 1) * i / 4) for i in range(4)]
     for i, sample in enumerate(samples):
-        cam, frame = vm.render_screen(vm.posed_frame(cache, model, graph, parts, release, sample))
+        _, frame = vm.render_screen(vm.posed_frame(cache, model, graph, parts, release, sample))
         rgba, _ = vm.downsample_keys(frame)
         bands = pixel.band_map(frame, vm.SS, rgba)
         pixel.save(rgba, common.out_path(f"weapons/plasma_pistol_release_{i}.png"))
         pixel.save(pixel.band_image(bands, rgba.size), common.out_path(f"weapons/plasma_pistol_release_{i}_meter.png"))
-        if i == 0:
-            save_flash(release, sample, cam, "plasma_pistol_release_flash", charge_layers)
     return dict(primary=primary.name, primary_layers=layers, release=charged.name, release_particles=0,
-                omitted_side_layers=omitted, release_flash_scale=charge_scale,
+                omitted_side_layers=omitted, release_projectile=bolt.name,
+                release_spark_effect=spark_effect.name,
                 clip="first-person fire-2", source_ticks=release.count, frames=samples)
 
 

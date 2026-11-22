@@ -45,6 +45,10 @@ extern volatile game_status status_block;
 void      plat_init(void);
 uint32_t  plat_pad(void);
 void      plat_pad_buffer_enable(int enabled);
+void      plat_pad_history_mode(int local);
+int       plat_pad_history_lost(void);
+uint32_t  plat_pad_resync(void);
+uint32_t  plat_pad_trim(uint32_t now, uint32_t keep);
 uint32_t  plat_pad_tick(uint32_t clock, uint32_t fallback);
 uint32_t  plat_ticks(void);          /* free-running, 100us units */
 #ifdef HALO_IMPORT

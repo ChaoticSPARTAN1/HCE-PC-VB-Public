@@ -6,21 +6,31 @@
 
 #define STRIDE VBE_FB_STRIDE
 
-/* Replaces rows y..y+n-1 of one column with a pattern, n <= 16. */
+/* Replaces up to 16 rows of one column, clipped to the visible framebuffer. */
 static void put_rows(uint32_t *fb, int x, int y, uint32_t bits, uint32_t mask)
 {
     uint32_t *col;
     int w, shift;
 
-    if (x < 0 || x >= VBE_W || y < 0 || y >= VBE_H - 16) {
-        return;
+    if ((unsigned)x >= VBE_W || y <= -16 || y >= VBE_H) return;
+    if (y < 0) {
+        shift = -y * 2;
+        bits >>= shift;
+        mask >>= shift;
+        y = 0;
+    } else if (y > VBE_H - 16) {
+        mask &= (1u << ((VBE_H - y) * 2)) - 1u;
+        bits &= mask;
     }
+
     col = fb + x * STRIDE;
     w = y >> 4;
     shift = (y & 15) * 2;
     col[w] = (col[w] & ~(mask << shift)) | (bits << shift);
     if (shift) {
-        col[w + 1] = (col[w + 1] & ~(mask >> (32 - shift))) | (bits >> (32 - shift));
+        uint32_t spill = mask >> (32 - shift);
+
+        if (spill) col[w + 1] = (col[w + 1] & ~spill) | (bits >> (32 - shift));
     }
 }
 
@@ -266,12 +276,12 @@ static void draw_radar(uint32_t *fb, const actor *me, int x, int y)
 }
 #endif
 
-static void crosshair(uint32_t *fb, int x, int shade)
+static void crosshair(uint32_t *fb, int x, int y, int shade)
 {
-    hud_rect(fb, x - 6, 112, 4, 1, shade);
-    hud_rect(fb, x + 3, 112, 4, 1, shade);
-    hud_rect(fb, x, 106, 1, 4, shade);
-    hud_rect(fb, x, 115, 1, 4, shade);
+    hud_rect(fb, x - 6, y, 4, 1, shade);
+    hud_rect(fb, x + 3, y, 4, 1, shade);
+    hud_rect(fb, x, y - 6, 1, 4, shade);
+    hud_rect(fb, x, y + 3, 1, 4, shade);
 }
 
 #ifdef HALO_IMPORT
@@ -426,6 +436,44 @@ static void visor_vitals(uint32_t *fb, const actor *me, int x)
     else if (extra > 0) hud_text(fb, x - 2, 33, "OVERSHIELD", 3);
 }
 
+#ifdef HALO_LOW_BATTERY_WARNINGS
+/* Local presentation state, shared by the two eyes; no match-state mutation. */
+static uint32_t battery_warning_at;
+static uint8_t battery_warning_key = UINT8_MAX;
+
+static void draw_low_battery_warning(uint32_t *fb, const actor *me, int weapon, int center)
+{
+    unsigned key = (unsigned)(me - game.actors) * 64 + weapon * 2 + me->slot;
+    unsigned period = visor_low_battery[weapon].period;
+    unsigned length = visor_low_battery[weapon].length;
+    unsigned cycle, phase, shade;
+    unsigned battery = me->clip[me->slot];
+
+    if (!me->alive || !period || !battery || battery > visor_low_battery[weapon].cutoff * 10u) {
+        battery_warning_key = UINT8_MAX;
+        return;
+    }
+    if (battery_warning_key != key || game.tick < battery_warning_at) {
+        battery_warning_key = (uint8_t)key;
+        battery_warning_at = game.tick;
+    }
+    /* Authored seconds are quantized to 1/400 s, exact for these source tags. */
+    phase = (((game.tick - battery_warning_at) % period) * 400u / TICK_HZ) % period;
+    cycle = visor_low_battery[weapon].delay + length;
+    if (phase >= cycle * visor_low_battery[weapon].count) return;
+    if (!battery_warning_at) shade = 3; /* Source time-zero color special case. */
+    else {
+        phase %= cycle;
+        if (phase >= length) return;
+        /* Original flash curve sqrt((1-cos(2*pi*t/length))/2) on [0,length). */
+        shade = ((unsigned)vbe_sin_q16(phase * 512u / length) * 3u + 32768u) >> 16;
+    }
+    if (shade)
+        visor_draw(fb, center + visor_low_battery[weapon].x, 112 + visor_low_battery[weapon].y,
+                   &visor_low_battery[weapon].shades[shade - 1]);
+}
+#endif
+
 static int weapon_heat(const actor *me, const halo_weapon_rule *rule)
 {
     int slot = me->slot;
@@ -465,6 +513,11 @@ static void visor_equipment(uint32_t *fb, const actor *me, int weapon, int x, in
 {
     int slot = me->slot, i;
 
+#ifdef HALO_LOW_BATTERY_WARNINGS
+    if (!me->alive || me->carrying >= 0 || weapon < 0 ||
+        (me->vehicle >= 0 && !vehicle_has_personal_weapon(me)))
+        battery_warning_key = UINT8_MAX;
+#endif
     if (me->vehicle >= 0 && !vehicle_has_personal_weapon(me)) {
         const vehicle *v = &game.vehicles[me->vehicle];
 
@@ -587,18 +640,28 @@ static void draw_visor(uint32_t *fb, const actor *me, int weapon, int depth, int
         int kind = game.vehicles[me->vehicle].kind;
 
         const visor_sprite *reticle = 0;
+        int aim_x = aim + halo_vehicle_sight_x;
+        int aim_y = VBE_H / 2 + halo_vehicle_sight_y;
 
         if (kind == HALO_V_GHOST) reticle = &visor_ghost_reticle;
         if (kind == HALO_V_BANSHEE) reticle = &visor_banshee_reticle;
         if (kind == HALO_V_SCORPION) reticle = &visor_scorpion_reticle;
         if (kind == HALO_V_GUN_TURRET) reticle = &visor_turret_reticle;
         if (kind == HALO_V_WARTHOG && me->seat == 1) reticle = &visor_warthog_reticle;
+        if (kind == HALO_V_ROCKET_HOG && me->seat == 1) reticle = &visor_rwarthog_reticle;
         if (reticle) {
-            visor_draw(fb, aim - 8, 104, reticle);
-            if (me->hit_marker) visor_draw(fb, aim - 4, 108, &visor_hit_marker);
-        } else if (me->seat == 1) crosshair(fb, aim, 3);
+            visor_draw(fb, aim_x - reticle->w / 2, aim_y - reticle->h / 2, reticle);
+            if (me->hit_marker)
+                visor_draw(fb, aim_x - visor_hit_marker.w / 2, aim_y - visor_hit_marker.h / 2,
+                           &visor_hit_marker);
+        } else if (me->seat == SEAT_GUNNER) {
+            crosshair(fb, aim_x, aim_y, 3);
+        }
     } else if (weapon >= 0 && me->carrying < 0) {
         visor_draw(fb, aim - 8, 104, &visor_reticles[weapon][halo_hud_targeted]);
+#ifdef HALO_LOW_BATTERY_WARNINGS
+        draw_low_battery_warning(fb, me, weapon, aim);
+#endif
         if (me->hit_marker) visor_draw(fb, aim - 4, 108, &visor_hit_marker);
     }
     if (me->carrying == CARRY_ODDBALL) hud_text(fb, mid - 33, 30, "SELECT DROP", 3);
@@ -759,8 +822,7 @@ static void draw_halo_weapon(uint32_t *fb, const actor *me, int weapon, int para
         charge_pose = 1 + (me->charge >= HALO_PP_CHARGE);
     }
     if (release_pose >= 0) {
-        draw_gun(fb, charge_flash ? halo_pp_release_flash : halo_pp_release_poses[release_pose], dx, drop);
-        if (charge_flash) halo_drawn_poses |= 1u << 21;
+        draw_gun(fb, halo_pp_release_poses[release_pose], dx, drop);
     } else if (charge_pose) {
         draw_gun(fb, halo_pp_charge_poses[charge_pose - 1], dx, drop);
     } else if (weapon == HALO_W_NEEDLER && (frame <= HALO_GUN_RECOIL || frame == HALO_GUN_RELOAD)) {
@@ -829,7 +891,7 @@ void hud_draw(int player, uint32_t *fb, int parallax, int visor_depth, int charg
 
     if (!me->alive) {
         hud_text(fb, mid - 42, 96, "RESPAWNING", 3);
-        hud_number(fb, mid - 3, 110, me->respawn / TICK_HZ + 1, 3);
+        hud_number(fb, mid - 3, 110, (me->respawn + TICK_HZ - 1) / TICK_HZ, 3);
 #ifdef HALO_IMPORT
         visor_death_notice(fb, player, visor_depth);
 #endif
@@ -882,7 +944,7 @@ void hud_draw(int player, uint32_t *fb, int parallax, int visor_depth, int charg
     }
 #else
     (void)visor_depth;
-    crosshair(fb, mid, me->hit_marker ? 3 : 2);
+    crosshair(fb, mid, VBE_H / 2, me->hit_marker ? 3 : 2);
     /* Shield bar across the top, health pips under it. */
     hud_rect(fb, 12 + parallax, 8, 102, 7, 1);
     hud_rect(fb, 13 + parallax, 9, 100, 5, 0);

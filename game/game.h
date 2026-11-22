@@ -181,6 +181,8 @@ typedef struct {
     uint16_t assists, suicides;
     uint16_t damage_from[MAX_ACTORS];
     uint8_t slayer_speed_percent;
+    int8_t last_vehicle;
+    uint8_t vehicle_exit_protect;
 #endif
     fx      last_x, last_z;
 } actor;
@@ -209,7 +211,7 @@ typedef enum { PROJ_NONE, PROJ_ROCKET, PROJ_BOMB, PROJ_SWARM, PROJ_FRAG, PROJ_MI
 #ifdef HALO_IMPORT
     , PROJ_PLASMA, PROJ_PLASMA_PISTOL, PROJ_OVERCHARGE, PROJ_FLAME, PROJ_TURRET,
     PROJ_WARTHOG, PROJ_WARTHOG_TRACE, PROJ_GHOST, PROJ_BANSHEE_FUEL,
-    PROJ_TANK_SHELL, PROJ_TANK_COAX, PROJ_TANK_COAX_TRACE
+    PROJ_TANK_SHELL, PROJ_TANK_COAX, PROJ_TANK_COAX_TRACE, PROJ_HOG_ROCKET
 #endif
 } proj_kind;
 
@@ -465,11 +467,17 @@ void     vehicle_switch_seat(int index);
 void     vehicle_passenger_eye(const actor *a, fx at[3]);
 void     vehicle_rider_position(const actor *a, fx at[3]);
 void     vehicle_tank_pivot(const vehicle *v, fx at[3]);
+fx       vehicle_top_speed(const vehicle *v);
+int      vehicle_sight(const actor *a, fx from[3], fx dir[3]);
 int      vehicle_has_personal_weapon(const actor *a);
 #endif
 
 /* view.c */
 void     view_draw(int player, uint32_t *left, uint32_t *right);
+#ifdef HALO_IMPORT
+void     view_capture_actor_shots(void);
+void     view_clear_actor_shots(void);
+#endif
 
 /* hud.c */
 void     hud_text(uint32_t *fb, int x, int y, const char *text, int shade);
@@ -485,6 +493,7 @@ typedef struct {
 } halo_reticle_tuning;
 extern const halo_reticle_tuning halo_reticle_tunings[];
 extern uint8_t halo_hud_targeted;
+extern int16_t halo_vehicle_sight_x, halo_vehicle_sight_y;
 const char *hud_player_name(int index);
 int hud_player_score(const actor *a);
 int hud_player_place(const actor *a);
@@ -584,7 +593,6 @@ extern const uint32_t *const halo_ar_digits[2][2][10];
 extern const uint32_t *const halo_ar_arrows[2][8];
 extern const uint32_t *const halo_pp_charge_poses[2];
 extern const uint32_t *const halo_pp_release_poses[4];
-extern const uint32_t *const halo_pp_release_flash;
 extern const uint32_t *const halo_flame_muzzle[4];
 extern const uint32_t *const halo_energy_gauges[9][5];
 extern const vbe_sprite art_trooper_death[];

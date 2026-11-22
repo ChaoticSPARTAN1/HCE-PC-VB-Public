@@ -167,7 +167,11 @@ typedef struct {
     uint16_t keys, clock;
 } pad_transition;
 
+#ifdef HALO_IMPORT
+#define PAD_QUEUE_SIZE 128
+#else
 #define PAD_QUEUE_SIZE 32
+#endif
 #define PAD_CLOCK_HALF_RANGE 32768u
 #define PAD_CLOCK_BACKLOG 10000u /* one second, matching the simulation limit */
 static volatile pad_transition pad_queue[PAD_QUEUE_SIZE];
@@ -176,6 +180,10 @@ static volatile uint16_t pad_latest, pad_transfer_clock;
 static volatile uint8_t pad_transfer;
 static uint16_t pad_replayed;
 static int pad_latch_on;
+#ifdef HALO_IMPORT
+static uint16_t pad_queue_limit = 32;
+static volatile uint8_t pad_overflow;
+#endif
 
 static uint16_t pad_result(void)
 {
@@ -197,7 +205,15 @@ static void record_pad(uint16_t keys, uint16_t clock)
 {
     uint16_t write = pad_write;
 
-    if (keys == pad_latest || (uint16_t)(write - pad_read) >= PAD_QUEUE_SIZE) return;
+    if (keys == pad_latest) return;
+#ifdef HALO_IMPORT
+    if ((uint16_t)(write - pad_read) >= pad_queue_limit) {
+        pad_overflow = 1;
+        return;
+    }
+#else
+    if ((uint16_t)(write - pad_read) >= PAD_QUEUE_SIZE) return;
+#endif
     pad_latest = keys;
     pad_queue[write & (PAD_QUEUE_SIZE - 1)].keys = keys;
     pad_queue[write & (PAD_QUEUE_SIZE - 1)].clock = clock;
@@ -222,12 +238,63 @@ void plat_pad_buffer_enable(int enabled)
     pad_latch_on = enabled;
     pad_read = pad_write = 0;
     pad_transfer = 0;
+#ifdef HALO_IMPORT
+    pad_overflow = 0;
+#endif
     if (enabled) {
         pad_replayed = pad_latest = read_pad();
         vip[VIP_INTCLR] = VIP_FRAMESTART;
         __asm__ volatile("ldsr r0, psw" ::: "cc", "memory");
         vip[VIP_INTENB] = VIP_FRAMESTART;
     }
+}
+
+/* Local history covers every 50-Hz change in the 2.5-second recovery window.
+ * Link has the same logical 32-event capacity as before. */
+void plat_pad_history_mode(int local)
+{
+#ifdef HALO_IMPORT
+    pad_queue_limit = local ? PAD_QUEUE_SIZE : 32;
+#else
+    (void)local;
+#endif
+}
+
+int plat_pad_history_lost(void)
+{
+#ifdef HALO_IMPORT
+    return pad_overflow != 0;
+#else
+    return 0;
+#endif
+}
+
+uint32_t plat_pad_resync(void)
+{
+    plat_pad_buffer_enable(0);
+    plat_pad_buffer_enable(1);
+    return pad_replayed;
+}
+
+/* Strictly older transitions seed held state; the cutoff event is retained.
+ * Upper-word flag 1: trigger released; flag 2: Select changed in the prefix.
+ * A producer snapshot bounds work to one physical queue. */
+uint32_t plat_pad_trim(uint32_t now, uint32_t keep)
+{
+    uint16_t read = pad_read, write = pad_write;
+    uint32_t flags = 0;
+
+    while (read != write) {
+        const volatile pad_transition *event = &pad_queue[read & (PAD_QUEUE_SIZE - 1)];
+        uint16_t age = (uint16_t)(now - event->clock);
+
+        if (age >= PAD_CLOCK_HALF_RANGE || age <= keep) break;
+        if (pad_replayed & ~event->keys & PAD_R) flags |= 0x10000u;
+        if ((pad_replayed ^ event->keys) & PAD_SELECT) flags |= 0x20000u;
+        pad_replayed = event->keys;
+        pad_read = ++read;
+    }
+    return pad_replayed | flags;
 }
 
 uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback)

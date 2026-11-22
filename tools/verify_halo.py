@@ -10,6 +10,7 @@ import time
 import numpy as np
 
 from halo_import import MAPS, ROOT, read_json, sha
+from installer_paths import confined_path
 from ref_compare import read_pgm
 from lemur_play import Session, TEST_PAD
 from lemur_run import Gdb, save_png
@@ -90,6 +91,7 @@ class HaloSession(Session):
                           state["frames"] >= held["frames"] + 2)
 
     def capture(self, path, back_bank_address):
+        path = confined_path(path.parent, path.name)
         self.gdb.stop()
         try:
             back = struct.unpack("<I", self.gdb.read(back_bank_address, 4))[0]
@@ -409,21 +411,28 @@ def main():
     if args.oddball and not has_oddball:
         ap.error("This ROM has no Team Oddball")
     catalog = receipt["menu"]["maps"]
+    map_names = dict(MAPS)
+    if any(not isinstance(entry["map"], str) or entry["map"] not in map_names for entry in catalog):
+        ap.error("Unsupported map name in the import receipt")
     if args.map is None:
         args.map = receipt["arenas"][0]["map"]
-    evidence = rom.parent / "verification"
+    if not isinstance(args.map, str) or args.map not in map_names:
+        ap.error("Unsupported verification map")
+    relative = Path("verification")
     if args.map != "beavercreek":
-        evidence /= args.map
+        relative /= args.map
     if args.ctf:
-        evidence /= "ctf"
+        relative /= "ctf"
     elif args.king:
-        evidence /= "king"
+        relative /= "king"
     elif args.oddball:
-        evidence /= "oddball"
+        relative /= "oddball"
     elif args.race:
-        evidence /= "race"
+        relative /= "race"
     if args.evidence is not None:
         evidence = args.evidence.resolve()
+    else:
+        evidence = confined_path(rom.parent, relative)
     evidence.mkdir(parents=True, exist_ok=True)
     result = {"rom_sha256": build["sha256"], "emulator": "Lemur v0.16.1", "map": args.map, "steps": {}}
     selected = next(i for i, entry in enumerate(catalog) if entry["map"] == args.map)
@@ -809,7 +818,7 @@ def main():
             filename = "lemur-camo.json"
         elif args.collections:
             filename = "lemur-collections.json"
-        (evidence / filename).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        confined_path(evidence, filename).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
 

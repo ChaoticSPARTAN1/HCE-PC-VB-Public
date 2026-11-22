@@ -6,6 +6,7 @@
 
 #ifdef HALO_IMPORT
 const uint16_t vehicle_respawn_seconds[VEHICLE_RESPAWN_CHOICES] = {0, 30, 60, 90, 120, 180, 300};
+static fx approach(fx value, fx target, fx step);
 
 static void vehicle_reset(vehicle *v, const vehicle_def *d)
 {
@@ -77,6 +78,36 @@ void vehicle_rider_position(const actor *a, fx at[3])
 void vehicle_tank_pivot(const vehicle *v, fx at[3])
 {
     vehicle_marker(v, halo_scorpion_pivot, at);
+}
+
+static int pc_warthog(const vehicle *v)
+{
+    return v->kind == HALO_V_WARTHOG && game.setup.source_rules == SOURCE_PC;
+}
+
+fx vehicle_top_speed(const vehicle *v)
+{
+    return pc_warthog(v) ? HALO_WARTHOG_PC_TOP : vehicles[v->kind].top;
+}
+
+static void mounted_offset(const fx pivot[3], const int32_t marker[3], int yaw, int pitch, fx at[3])
+{
+    fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+    fx sp = vbe_sin_q16(pitch), cp = vbe_sin_q16(pitch + 256);
+    fx forward = FX_MUL(marker[2], cp) - FX_MUL(marker[1], sp);
+
+    at[0] = pivot[0] + FX_MUL(sy, forward) + FX_MUL(cy, marker[0]);
+    at[1] = pivot[1] + FX_MUL(marker[2], sp) + FX_MUL(marker[1], cp);
+    at[2] = pivot[2] + FX_MUL(cy, forward) - FX_MUL(sy, marker[0]);
+}
+
+static void mounted_direction(int yaw, int pitch, fx dir[3])
+{
+    fx cp = vbe_sin_q16(pitch + 256);
+
+    dir[0] = FX_MUL(vbe_sin_q16(yaw), cp);
+    dir[1] = vbe_sin_q16(pitch);
+    dir[2] = FX_MUL(vbe_sin_q16(yaw + 256), cp);
 }
 
 int vehicle_has_personal_weapon(const actor *a)
@@ -303,6 +334,10 @@ void vehicle_leave(int index)
         a->z = v->z + oz;
     }
     v->seat[a->seat] = NO_ACTOR;
+#ifdef HALO_IMPORT
+    a->last_vehicle = a->vehicle;
+    a->vehicle_exit_protect = HALO_VEHICLE_EXIT_PROTECT;
+#endif
     a->vehicle = -1;
     a->seat = -1;
     a->y = v->y + (1 << 14);
@@ -349,20 +384,39 @@ void vehicle_damage(int index, int amount, int attacker)
 
 static void drive(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
 {
+#ifdef HALO_IMPORT
+    int yaw = v->yaw16 >> 4;
+    fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
+    fx forward = FX_MUL(v->vx, sy) + FX_MUL(v->vz, cy);
+    fx side = FX_MUL(v->vx, cy) - FX_MUL(v->vz, sy);
+    int pc = pc_warthog(v);
+    fx reverse = v->kind == HALO_V_ROCKET_HOG ? HALO_HOG_REVERSE :
+                 pc ? HALO_WARTHOG_PC_REVERSE : HALO_WARTHOG_REVERSE;
+    fx grip = v->kind == HALO_V_ROCKET_HOG ? HALO_ROCKET_HOG_GRIP :
+              pc ? HALO_WARTHOG_PC_GRIP : HALO_WARTHOG_GRIP;
+    fx target = cmd->forward > 0 ? vehicle_top_speed(v) : cmd->forward < 0 ? -reverse : 0;
+    uint8_t ground = 1;
+
+    if ((target < 0 && v->tread_speed > 0) || (target > 0 && v->tread_speed < 0)) target = 0;
+    v->tread_speed = approach(v->tread_speed, target,
+                             !target ? HALO_WARTHOG_DECEL : pc ? HALO_WARTHOG_PC_ACCEL : d->accel);
+    v->yaw16 = (v->yaw16 + FX_MUL(forward, cmd->strafe * d->turn)) & 16383;
+    yaw = v->yaw16 >> 4;
+    sy = vbe_sin_q16(yaw);
+    cy = vbe_sin_q16(yaw + 256);
+    forward += FX_MUL(v->tread_speed - forward, grip);
+    side -= FX_MUL(side, grip);
+    if (!v->tread_speed && fx_dist2d(forward, side) < FX_ONE / 200) forward = side = 0;
+    v->vx = FX_MUL(sy, forward) + FX_MUL(cy, side);
+    v->vz = FX_MUL(cy, forward) - FX_MUL(sy, side);
+    v->vy -= GRAVITY;
+    world_move(&v->x, &v->y, &v->z, &v->vx, &v->vy, &v->vz, d->radius, VEHICLE_H, &ground);
+#else
     int32_t yaw;
     fx sy, cy, speed, top = d->top;
     uint8_t ground = 1;
 
-#ifdef HALO_IMPORT
-    speed = fx_dist2d(v->vx, v->vz);
-    if (speed > FX_ONE / 16) {
-        int sign = (cmd->forward < 0) ? -1 : 1;
-
-        v->yaw16 += FX_MUL(speed, cmd->strafe * sign * d->turn);
-    }
-#else
     v->yaw16 += (cmd->strafe + cmd->turn) * d->turn / 2;
-#endif
     yaw = v->yaw16 >> 4;
     sy = vbe_sin_q16(yaw);
     cy = vbe_sin_q16(yaw + 256);
@@ -372,18 +426,12 @@ static void drive(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
     if (!d->hover) {
         fx along = FX_MUL(v->vx, sy) + FX_MUL(v->vz, cy);
 
-#ifdef HALO_IMPORT
-        if (along < 0) top = v->kind == HALO_V_WARTHOG ? HALO_WARTHOG_REVERSE : HALO_HOG_REVERSE;
-#endif
         v->vx = FX_MUL(sy, along);
         v->vz = FX_MUL(cy, along);
     }
     v->vx = FX_MUL(v->vx, 62000);
     v->vz = FX_MUL(v->vz, 62000);
     speed = fx_dist2d(v->vx, v->vz);
-#ifdef HALO_IMPORT
-    if (!cmd->forward && speed < FX_ONE / 200) v->vx = v->vz = 0;
-#endif
     if (speed > top && speed > 0) {
         int32_t scale = (int32_t)(((uint32_t)top << 8) / (uint32_t)((speed >> 8) + 1));
 
@@ -410,8 +458,31 @@ static void drive(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
             world_move(&v->x, &v->y, &v->z, &v->vx, &v->vy, &v->vz, d->radius, VEHICLE_H, &ground);
         }
     }
+#endif
 }
 
+#ifdef HALO_IMPORT
+static void rocket_hog_shot(vehicle *v, int shooter)
+{
+    const actor *a = &game.actors[shooter];
+    int yaw = a->yaw16 >> 4, pitch = a->pitch16 >> 4;
+    fx pivot[3], from[3], dir[3], hit;
+
+    vehicle_marker(v, halo_rocket_hog_pivot, pivot);
+    mounted_offset(pivot, halo_rocket_hog_muzzle, yaw, pitch, from);
+    if (world_ray(pivot, from, &hit)) {
+        fx fraction = hit > FX_ONE / 64 ? hit - FX_ONE / 64 : 0;
+
+        for (int i = 0; i < 3; ++i) from[i] = pivot[i] + FX_MUL(from[i] - pivot[i], fraction);
+    }
+    mounted_direction(yaw, pitch, dir);
+    v->cool = ++v->fired == HALO_HOG_ROUNDS ? HALO_HOG_CHAMBER : HALO_HOG_SHOT;
+    if (shooter == link_player()) ++game.player_shots;
+    halo_fire_sound(shooter, HALO_WAVE_VEHICLE_RWARTHOG_FIRE_0, from[0], from[1], from[2]);
+    sim_launch(shooter, PROJ_HOG_ROCKET, from, dir, HALO_HOG_ROCKET_SPEED, HALO_HOG_ROCKET_DAMAGE,
+               HALO_HOG_ROCKET_RADIUS, HALO_HOG_ROCKET_LIFE);
+}
+#else
 static void fire_gun(int index, vehicle *v, const vehicle_def *d, int shooter)
 {
     const actor *a = &game.actors[shooter];
@@ -428,15 +499,6 @@ static void fire_gun(int index, vehicle *v, const vehicle_def *d, int shooter)
     from[2] = v->z + FX_MUL(dir[2], d->radius + (1 << 15));
     v->cool = w->shot_ticks;
     if (w->kind == 1) {
-#ifdef HALO_IMPORT
-        from[0] = v->x + FX_MUL(dir[0], HALO_HOG_MUZZLE_FORWARD);
-        from[1] = v->y + HALO_HOG_MUZZLE_Y;
-        from[2] = v->z + FX_MUL(dir[2], HALO_HOG_MUZZLE_FORWARD);
-        v->cool = HALO_HOG_SHOT;
-        if (++v->fired == HALO_HOG_ROUNDS) v->cool = HALO_HOG_CHAMBER;
-        if (shooter == link_player()) ++game.player_shots;
-        halo_fire_sound(shooter, HALO_WAVE_VEHICLE_RWARTHOG_FIRE_0, from[0], from[1], from[2]);
-#endif
         sim_launch(shooter, PROJ_ROCKET, from, dir, w->speed, w->damage, w->splash, 4 * TICK_HZ);
         game.sfx_flags |= SFX_HEAVY;
     } else {
@@ -445,8 +507,60 @@ static void fire_gun(int index, vehicle *v, const vehicle_def *d, int shooter)
     }
     (void)index;
 }
+#endif
 
 #ifdef HALO_IMPORT
+int vehicle_sight(const actor *a, fx from[3], fx dir[3])
+{
+    const vehicle *v = &game.vehicles[a->vehicle];
+    int yaw = a->yaw16 >> 4, pitch = a->pitch16 >> 4;
+    fx pivot[3] = {v->x, v->y, v->z};
+    const int32_t *marker;
+    int muzzle_pitch;
+    static const int32_t warthog_pivot[3] = {0, HALO_WARTHOG_PIVOT_Y, HALO_WARTHOG_PIVOT_FORWARD};
+    static const int32_t warthog_marker[3] = {0, HALO_WARTHOG_MUZZLE_Y, HALO_WARTHOG_MUZZLE_FORWARD};
+    static const int32_t turret_pivot[3] = {0, HALO_TURRET_PIVOT_Y, HALO_TURRET_PIVOT_FORWARD};
+
+    switch (v->kind) {
+    case HALO_V_ROCKET_HOG:
+    case HALO_V_WARTHOG:
+        if (a->seat != SEAT_GUNNER) return 0;
+        vehicle_marker(v, v->kind == HALO_V_ROCKET_HOG ? halo_rocket_hog_pivot : warthog_pivot, pivot);
+        marker = v->kind == HALO_V_ROCKET_HOG ? halo_rocket_hog_muzzle : warthog_marker;
+        muzzle_pitch = pitch;
+        break;
+    case HALO_V_GHOST:
+        yaw = v->yaw16 >> 4;
+        marker = halo_ghost_muzzles[v->fired & 1];
+        muzzle_pitch = 0;
+        break;
+    case HALO_V_BANSHEE:
+        yaw = v->yaw16 >> 4;
+        pitch = (v->gun_pitch16 - HALO_BANSHEE_GUN_PITCH) >> 4;
+        marker = halo_banshee_muzzles[v->fired & 1];
+        muzzle_pitch = v->gun_pitch16 >> 4;
+        break;
+    case HALO_V_GUN_TURRET:
+        vehicle_marker(v, turret_pivot, pivot);
+        yaw = v->gun_yaw16 >> 4;
+        muzzle_pitch = pitch = v->gun_pitch16 >> 4;
+        marker = halo_turret_muzzles[v->fired % 3];
+        break;
+    case HALO_V_SCORPION:
+        if (a->seat != SEAT_DRIVER) return 0;
+        vehicle_tank_pivot(v, pivot);
+        yaw = v->gun_yaw16 >> 4;
+        muzzle_pitch = pitch = v->gun_pitch16 >> 4;
+        marker = halo_scorpion_shell_muzzle;
+        break;
+    default:
+        return 0;
+    }
+    mounted_offset(pivot, marker, yaw, muzzle_pitch, from);
+    mounted_direction(yaw, pitch, dir);
+    return 1;
+}
+
 static void alien_shot(vehicle *v, int driver, const int32_t muzzle[3], int fuel)
 {
     int banshee = v->kind == HALO_V_BANSHEE;
@@ -716,21 +830,13 @@ static void turret_tick(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
 
     if (!v->cool && (cmd->buttons & CMD_FIRE)) {
         const int32_t *muzzle = halo_turret_muzzles[v->fired % 3];
-        int yaw = a->yaw16 >> 4, base_yaw = v->yaw16 >> 4, pitch = a->pitch16 >> 4;
-        fx sy = vbe_sin_q16(yaw), cy = vbe_sin_q16(yaw + 256);
-        fx sp = vbe_sin_q16(pitch), cp = vbe_sin_q16(pitch + 256);
-        fx forward = FX_MUL(muzzle[2], cp) - FX_MUL(muzzle[1], sp);
-        fx dir[3] = {FX_MUL(sy, cp), sp, FX_MUL(cy, cp)};
-        fx from[3] = {
-            v->x + FX_MUL(vbe_sin_q16(base_yaw), HALO_TURRET_PIVOT_FORWARD) +
-                FX_MUL(sy, forward) + FX_MUL(cy, muzzle[0]),
-            v->y + HALO_TURRET_PIVOT_Y + FX_MUL(muzzle[2], sp) + FX_MUL(muzzle[1], cp),
-            v->z + FX_MUL(vbe_sin_q16(base_yaw + 256), HALO_TURRET_PIVOT_FORWARD) +
-                FX_MUL(cy, forward) - FX_MUL(sy, muzzle[0])
-        };
-        fx base[3] = {v->x, v->y + HALO_TURRET_PIVOT_Y, v->z};
-        fx hit;
+        int yaw = a->yaw16 >> 4, pitch = a->pitch16 >> 4;
+        const int32_t pivot[3] = {0, HALO_TURRET_PIVOT_Y, HALO_TURRET_PIVOT_FORWARD};
+        fx base[3], from[3], dir[3], hit;
 
+        vehicle_marker(v, pivot, base);
+        mounted_offset(base, muzzle, yaw, pitch, from);
+        mounted_direction(yaw, pitch, dir);
         /* A barrel that crosses nearby geometry must not fire through it. */
         if (!world_ray(base, from, &hit))
             sim_launch(shooter, PROJ_TURRET, from, dir, HALO_TURRET_BOLT_SPEED,
@@ -902,6 +1008,59 @@ static void scorpion_tick(int index, vehicle *v, const vehicle_def *d, const act
         v->gun_phase = TICK_HZ - HALO_SCORPION_COAX_ROF;
     }
 }
+
+/* The port uses the existing vehicle hull radius and height for the contact
+ * sweep. A world ray keeps the expanded hull from reaching through BSP. */
+static void vehicle_contact(int index, const vehicle *v, const vehicle_def *d, const fx before[3])
+{
+    int driver = v->seat[SEAT_DRIVER];
+    fx step[3] = {v->x - before[0], v->y - before[1], v->z - before[2]};
+
+    if ((unsigned)driver >= MAX_ACTORS || !v->alive || !(HALO_VEHICLE_CONTACT_MASK & (1u << v->kind)) ||
+        !(step[0] || step[1] || step[2])) return;
+
+    const actor *owner = &game.actors[driver];
+    if (!owner->alive || owner->vehicle != index || owner->seat != SEAT_DRIVER) return;
+
+    fx length2 = FX_MUL(step[0], step[0]) + FX_MUL(step[1], step[1]) + FX_MUL(step[2], step[2]);
+    const fx height = v->kind == HALO_V_SCORPION ? HALO_SCORPION_HEIGHT : VEHICLE_H;
+    const fx radius = d->radius + ACTOR_RADIUS;
+    const fx body_threshold = FX_MUL(HALO_VEHICLE_CONTACT_BODY_SPEED, HALO_VEHICLE_CONTACT_BODY_SPEED);
+    const fx rel_threshold = FX_MUL(HALO_VEHICLE_CONTACT_REL_SPEED, HALO_VEHICLE_CONTACT_REL_SPEED);
+    const fx reach_x = radius + (step[0] < 0 ? -step[0] : step[0]);
+    const fx reach_z = radius + (step[2] < 0 ? -step[2] : step[2]);
+
+    for (int i = 0; i < MAX_ACTORS; ++i) {
+        const actor *a = &game.actors[i];
+        if (i == driver || !a->alive || a->spawn_guard || a->vehicle >= 0 ||
+            (a->vehicle_exit_protect && a->last_vehicle == index) || game_allies(owner, a))
+            continue;
+        fx x = a->x - before[0], z = a->z - before[2];
+        if (x < -reach_x || x > reach_x || z < -reach_z || z > reach_z) continue;
+        if (length2 <= body_threshold) {
+            fx dx = step[0] - a->vx, dy = step[1] - a->vy, dz = step[2] - a->vz;
+            if (FX_MUL(dx, dx) + FX_MUL(dy, dy) + FX_MUL(dz, dz) <= rel_threshold) continue;
+        }
+
+        const fx y = a->y + ACTOR_HEIGHT / 2 - (before[1] + height / 2);
+        const fx dot = FX_MUL(x, step[0]) + FX_MUL(y, step[1]) + FX_MUL(z, step[2]);
+        fx t, hull[3], chest[3], hit;
+
+        if (dot < 0) continue;
+        t = dot >= length2 ? FX_ONE : (fx)(((int64_t)dot * FX_ONE) / length2);
+        hull[0] = before[0] + FX_MUL(step[0], t);
+        hull[1] = before[1] + FX_MUL(step[1], t);
+        hull[2] = before[2] + FX_MUL(step[2], t);
+        x = a->x - hull[0];
+        z = a->z - hull[2];
+        if (a->y >= hull[1] + height || a->y + ACTOR_HEIGHT <= hull[1] ||
+            FX_MUL(x, x) + FX_MUL(z, z) >= FX_MUL(radius, radius)) continue;
+        chest[0] = a->x; chest[1] = a->y + ACTOR_HEIGHT / 2; chest[2] = a->z;
+        hull[1] += height / 2;
+        if (!world_ray(hull, chest, &hit))
+            sim_damage(i, driver, HALO_VEHICLE_CONTACT_DAMAGE, HALO_VEHICLE_CONTACT_SHIELD_PCT);
+    }
+}
 #endif
 
 void vehicle_tick(const actor_cmd *cmds)
@@ -920,6 +1079,7 @@ void vehicle_tick(const actor_cmd *cmds)
 #ifdef HALO_IMPORT
         vehicle_idle_return(v, d, respawn_ticks);
         if (!v->alive) continue;
+        const fx before[3] = {v->x, v->y, v->z};
         if (v->kind == HALO_V_GUN_TURRET) {
             if (v->cool) --v->cool;
             if (v->seat[0] != NO_ACTOR) turret_tick(v, d, &cmds[v->seat[0]]);
@@ -942,14 +1102,17 @@ void vehicle_tick(const actor_cmd *cmds)
 #ifdef HALO_IMPORT
         if (v->kind == HALO_V_GHOST) {
             ghost_tick(i, v, d, cmds);
+            vehicle_contact(i, v, d, before);
             continue;
         }
         if (v->kind == HALO_V_BANSHEE) {
             banshee_tick(i, v, d, cmds);
+            vehicle_contact(i, v, d, before);
             continue;
         }
         if (v->kind == HALO_V_SCORPION) {
             scorpion_tick(i, v, d, cmds);
+            vehicle_contact(i, v, d, before);
             continue;
         }
 #endif
@@ -970,7 +1133,7 @@ void vehicle_tick(const actor_cmd *cmds)
                 game.actors[v->seat[SEAT_PASSENGER]].yaw16 += v->yaw16 - yaw;
 #endif
 #ifdef HALO_IMPORT
-        } else if (d->top > 0 && (v->vx || v->vy || v->vz)) {
+        } else if (d->top > 0 && (v->vx || v->vy || v->vz || v->tread_speed)) {
 #else
         } else if (d->top > 0) {
 #endif
@@ -985,9 +1148,11 @@ void vehicle_tick(const actor_cmd *cmds)
         }
 #endif
         gunner = d->seats > 1 ? v->seat[1] : v->seat[0];
+#ifndef HALO_IMPORT
         if (gunner != NO_ACTOR && d->gun >= 0 && !v->cool && cmds[gunner].buttons & CMD_FIRE) {
             fire_gun(i, v, d, gunner);
         }
+#endif
         for (s = 0; s < d->seats; s++) {
             int who = v->seat[s];
 
@@ -1009,7 +1174,11 @@ void vehicle_tick(const actor_cmd *cmds)
                 }
 #endif
                 a->on_ground = 1;
-                a->yaw16 += cmds[who].turn * (TURN_SPEED / 5);
+                int turn = cmds[who].turn * (TURN_SPEED / 5);
+#ifdef HALO_IMPORT
+                if (s == SEAT_GUNNER) turn = approach(0, turn, HALO_HOG_GUNNER_TURN);
+#endif
+                a->yaw16 += turn;
                 a->pitch16 += cmds[who].look * (LOOK_SPEED / 5);
 #ifdef HALO_IMPORT
                 if (s == SEAT_PASSENGER) {
@@ -1022,6 +1191,11 @@ void vehicle_tick(const actor_cmd *cmds)
                     if (a->pitch16 > HALO_HOG_PASSENGER_PITCH_MAX) a->pitch16 = HALO_HOG_PASSENGER_PITCH_MAX;
                     continue;
                 }
+                if (s == SEAT_GUNNER) {
+                    if (a->pitch16 < HALO_HOG_GUNNER_PITCH_MIN) a->pitch16 = HALO_HOG_GUNNER_PITCH_MIN;
+                    if (a->pitch16 > HALO_HOG_GUNNER_PITCH_MAX) a->pitch16 = HALO_HOG_GUNNER_PITCH_MAX;
+                    continue;
+                }
 #endif
                 if (a->pitch16 > PITCH_LIMIT * 16) a->pitch16 = PITCH_LIMIT * 16;
                 if (a->pitch16 < -PITCH_LIMIT * 16) a->pitch16 = -PITCH_LIMIT * 16;
@@ -1030,6 +1204,10 @@ void vehicle_tick(const actor_cmd *cmds)
 #ifdef HALO_IMPORT
         if (v->kind == HALO_V_WARTHOG)
             warthog_gun(v, gunner, gunner == NO_ACTOR ? 0 : cmds[gunner].buttons);
+        else if (v->kind == HALO_V_ROCKET_HOG && gunner != NO_ACTOR && !v->cool &&
+                 (cmds[gunner].buttons & CMD_FIRE))
+            rocket_hog_shot(v, gunner);
+        vehicle_contact(i, v, d, before);
 #endif
     }
 }

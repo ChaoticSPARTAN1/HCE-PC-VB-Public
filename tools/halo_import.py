@@ -22,6 +22,7 @@ import halo_materials
 from halo_pc_scenario import retail_scenario
 import halo_ring
 import halo_viewmodels
+from halo_vehicle_source import mounted_cameras, vehicle_contact_damage
 from gen_art import font_c, gun_words, sprite_c
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +97,33 @@ def fx(number):
 def point(values, scale=SCALE):
     x, y, z = values[:3]
     return (x * scale, z * scale, -y * scale)
+
+
+def nav_search_order(nav):
+    """Median-split search rows reference original points and leave their IDs intact."""
+    points = list(struct.iter_unpack("<3i", nav))
+    count = len(points)
+    # The native fast path uses this bound for both inputs to its distance.
+    if not 1 < count < 16384 or any(abs(v) > 0x10000000 for p in points for v in p):
+        return b""
+    order = list(range(count))
+
+    def partition(lo, hi):
+        if hi - lo <= 8:
+            return
+        ids = order[lo:hi]
+        widths = [(max(points[i][dim] for i in ids) - min(points[i][dim] for i in ids))
+                  * (2 if dim == 1 else 1) for dim in range(3)]
+        axis = max(range(3), key=widths.__getitem__)
+        ids.sort(key=lambda i: (points[i][axis], i))
+        order[lo:hi] = ids
+        mid = (lo + hi) // 2
+        order[mid] |= axis << 14
+        partition(lo, mid)
+        partition(mid + 1, hi)
+
+    partition(0, count)
+    return b"NDI1" + struct.pack("<%dH" % count, *order)
 
 
 def pack_collision(nodes, planes):
@@ -1051,9 +1079,9 @@ def compile_map(extracted, output, gba_world, gba_project, key, collections, *, 
     merged = join_coplanar(source)
     candidates = []
 
-    def compile_candidate(label, mesh, weight):
+    def compile_candidate(label, mesh, weight, *, vertical_threshold=0):
         candidate = output / f"battle-creek-{label}.bsp"
-        counts = bspc.compile_faces(mesh, candidate, weight=weight)
+        counts = bspc.compile_faces(mesh, candidate, weight=weight, vertical_threshold=vertical_threshold)
         entry = (candidate, counts, weight, label, len(mesh))
         candidates.append(entry)
         return entry
@@ -1061,6 +1089,10 @@ def compile_map(extracted, output, gba_world, gba_project, key, collections, *, 
     for label, mesh, weight in (("baseline", faces, 6), ("weighted", faces, 24),
                                 ("merged", merged, 24), ("merged-heavy", merged, 96)):
         compile_candidate(label, mesh, weight)
+    if key in ("bloodgulch", "infinity") and not (wall_textures or surface_textures):
+        # These two terrain-heavy maps benefit from local subtree bounds.
+        # The same unsplit-source stereo check qualifies every candidate.
+        compile_candidate("merged-spatial", merged, 24, vertical_threshold=64)
 
     def fallback():
         yield compile_candidate("merged-balanced", merged, 12)
@@ -1123,7 +1155,7 @@ def compile_map(extracted, output, gba_world, gba_project, key, collections, *, 
     vehicle_tags = Counter(row["tag"] for row in vehicles)
     vehicle_rows, placed = vehicle_placements(vehicles, xbox=xbox)
     pc_rules, pc_rules_info = pc_scenario_overlay(pc_source, nodes, collision_planes, collections) if pc_source else (b"", None)
-    sections = [bsp, collision + impact_lookup, bytes(4), nav, hops, b"".join(spawns), b"".join(items),
+    sections = [bsp, collision + impact_lookup, bytes(4), nav + nav_search_order(nav), hops, b"".join(spawns), b"".join(items),
                 b"".join(vehicle_rows), flags, hills,
                 b"".join(struct.pack("<6iHH", *entrance, *destination, yaw, 0)
                          for entrance, destination, yaw in teleporters),
@@ -1300,12 +1332,17 @@ class ActorColumns:
         self.data = bytearray()
         self.offsets = {}
         self.indices = []
+        self.strips = {}
+
+    @property
+    def size(self):
+        return len(self.data) + 2 * len(self.indices)
 
     def add(self, pixels):
         height, width = pixels.shape
         columns = np.flatnonzero(np.any(pixels, axis=0))
         first, last = int(columns[0]), int(columns[-1]) + 1
-        base = len(self.indices)
+        indices = []
         for column in pixels[:, first:last].T:
             packed = bytearray()
             spans = np.flatnonzero(np.diff(np.r_[False, column != 0, False])).reshape(-1, 2)
@@ -1316,9 +1353,17 @@ class ActorColumns:
                     packed.append(sum(v << (2 * j) for j, v in enumerate(shades[i:i + 4])))
             key = bytes(packed) + b"\0\0"
             if key not in self.offsets:
-                self.offsets[key] = len(self.data)
-                self.data.extend(key)
-            self.indices.append(self.offsets[key])
+                offset = self.data.find(key)
+                if offset < 0:
+                    offset = len(self.data)
+                    self.data.extend(key)
+                self.offsets[key] = offset
+            indices.append(self.offsets[key])
+        strip = tuple(indices)
+        if strip not in self.strips:
+            self.strips[strip] = len(self.indices)
+            self.indices.extend(strip)
+        base = self.strips[strip]
         return (f"{{{width},{height},{self.name}_columns+{base},{self.name}_runs,"
                 f"1,{first},{last - first}}}")
 
@@ -1329,7 +1374,7 @@ class ActorColumns:
                      f"{{{','.join(map(str, self.data))}}};\n")
         parts.append(f"static const uint16_t {self.name}_columns[] = "
                      f"{{{','.join(map(str, self.indices))}}};\n")
-        return len(self.data) + 2 * len(self.indices)
+        return self.size
 
 
 def rider_source_art(xbox_cache, pc_cache, baked, parts):
@@ -1408,6 +1453,17 @@ def rider_source_art(xbox_cache, pc_cache, baked, parts):
             "extern const int32_t halo_passenger_lifts[];"), receipt
 
 
+def render_actor_cell(source, parts, facing, state, marker, flash, cache, aim, stem, layers=None):
+    if not layers:
+        return source.render_cell(parts, facing, state, marker, flash, cache, aim=aim, stem=stem)
+    key = "vb third-person needler"
+    source.muzzle.MUZZLE[key] = dict(layers=layers)
+    try:
+        return source.render_cell(parts, facing, state, marker, True, cache, aim=aim, stem=key)
+    finally:
+        del source.muzzle.MUZZLE[key]
+
+
 def actor_source_rows(xbox_cache, pc_cache, baked):
     """Fill actions the original GBA cook's hardcoded clip list missed."""
     import bake_soldier_weapons as source
@@ -1429,6 +1485,19 @@ def actor_source_rows(xbox_cache, pc_cache, baked):
         regenerated = {}
         missing = [(state, action) for state, action in actions.items()
                    if state not in rows or rows[state]["clip"] != action["clip"]]
+        if weapon == "needler":
+            # The standing rifle graph has no dedicated Needler fire clip.
+            # Its firing effect still contains separate world muzzle particles.
+            tag = cache.tag("weap", r"weapons\needler\needler")
+            trigger, = cache.block(tag.address + cache.fields("Weapon")["triggers"], "WeaponTrigger", 8)
+            effect = halo_viewmodels.trigger_effect(cache, trigger)
+            layers = halo_viewmodels.muzzle_layers(cache, effect, False, ("flash c generic", "flash h shield impact"))
+            if not layers:
+                raise ValueError("The Needler's third-person firing effect has no flash particles")
+            missing = [(state, action) for state, action in missing if state != "fire"]
+            fire = dict(actions.get("fire", {"clip": rows["idle"]["clip"]}),
+                        muzzle_effect=effect.name, muzzle_layers=layers)
+            missing.append(("fire", fire))
         if missing:
             held, trigger = source.weapon_parts(cache, stem)
             aim = source.weapon_parts.aim
@@ -1454,7 +1523,8 @@ def actor_source_rows(xbox_cache, pc_cache, baked):
                 facing_aim = source.halo.transform_vector(hand, aim) if state == "fire" else None
                 flash = source.MUZZLE_FLASH.get(stem) if state == "fire" else None
                 for facing in range(8):
-                    cell, key = source.render_cell(parts, facing, state, marker, flash, cache, aim=facing_aim, stem=stem)
+                    cell, key = render_actor_cell(source, parts, facing, state, marker, flash, cache,
+                                                  facing_aim, stem, action.get("muzzle_layers"))
                     cells.append(cell)
                     keys.append(key)
             palette = pixel.build_palette(cells, 48, source.KEYS, keys)
@@ -1475,6 +1545,7 @@ def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
     body = player_body.Body(xbox_cache)
     drivers = [soldier.Driver(cache) for cache in (xbox_cache, pc_cache)]
     styles, entries, upper_indices, motion = [], [], [], {}
+    columns = ActorColumns("actor_legs")
     protected = ActorColumns("actor_legs_upper")
     protected_entries = []
     for weapon, _ in WEAPONS:
@@ -1482,7 +1553,7 @@ def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
         rows = weapon_rows[weapon]
         move_prefix = rows["walk"]["clip"].rsplit(" ", 1)[0]
         if move_prefix not in motion:
-            columns = ActorColumns(f"actor_legs_{len(motion)}")
+            bytes_before = columns.size
             cells, keys, sequences = [], [], []
             for direction in ACTOR_MOVE_DIRECTIONS:
                 name = f"{move_prefix} move-{direction}"
@@ -1506,7 +1577,7 @@ def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
                 style.append(columns.add(pixels))
             motion[move_prefix] = dict(
                 style=len(motion), model=body.model.name, graph=driver.graph.name, cache=driver.cache.name,
-                sequences=sequences, column_bytes=columns.emit(parts))
+                sequences=sequences, column_bytes=columns.size - bytes_before)
             entries.extend(style)
         styles.append(motion[move_prefix]["style"])
 
@@ -1535,8 +1606,8 @@ def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
                 flash = source.MUZZLE_FLASH.get(stem) if state == "fire" else None
                 frame_indices = []
                 for facing in range(8):
-                    cell, _ = source.render_cell(held_parts, facing, state, marker, flash, driver.cache,
-                                                 aim=facing_aim, stem=stem)
+                    cell, _ = render_actor_cell(source, held_parts, facing, state, marker, flash, driver.cache,
+                                                facing_aim, stem, info.get("muzzle_layers"))
                     alpha = np.asarray(cell.resize((48, 48), Image.Resampling.NEAREST).getchannel("A"))
                     keep = alpha[ACTOR_LEG_ROW:] >= 128
                     original = upper_cells[weapon, state, sample, facing]
@@ -1557,6 +1628,7 @@ def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
     for state, count in ACTOR_SPLIT_ROWS:
         definitions.append(f"#define HALO_ACTOR_SPLIT_{state.upper()} {offset}")
         offset += count
+    columns.emit(parts)
     parts.append("const vbe_sprite halo_actor_leg_sprites[] = {\n" + ",\n".join(entries) + "};\n")
     protected_bytes = protected.emit(parts)
     parts.append("const vbe_sprite halo_actor_leg_uppers[] = {\n" + ",\n".join(protected_entries) + "};\n")
@@ -1580,11 +1652,12 @@ def actor_locomotion_art(xbox_cache, pc_cache, weapon_rows, upper_cells, parts):
 
 
 def actor_art(baked, output, used, parts, xbox_cache, pc_cache):
-    """Keep a fixed source anchor and share identical column runs within each sheet."""
+    """Keep a fixed source anchor and share packed columns within each pose class."""
     entries = []
     receipt = {}
     upper_cells = {}
     timing = []
+    pools = {}
     side = 48
     source_rows = actor_source_rows(xbox_cache, pc_cache, baked)
     for weapon, _ in WEAPONS:
@@ -1597,7 +1670,11 @@ def actor_art(baked, output, used, parts, xbox_cache, pc_cache):
             raise ValueError(f"Unexpected source cell layout: {path.name}")
         rows = {row["state"]: row for row in info["rows"]}
         selected = ACTOR_ROWS + (("dead", 6),) if weapon == "pistol" else ACTOR_ROWS
-        columns = ActorColumns(f"actor_{weapon}")
+        pose_class = rows["walk"]["clip"].rsplit(" ", 1)[0]
+        if pose_class not in pools:
+            pools[pose_class] = ActorColumns(f"actor_{weapon}")
+        columns = pools[pose_class]
+        bytes_before = columns.size
         frames = {}
         actions, regenerated = source_rows[weapon]
         with Image.open(path) as sheet:
@@ -1625,9 +1702,11 @@ def actor_art(baked, output, used, parts, xbox_cache, pc_cache):
                             upper_cells[weapon, state, frame, facing] = shades
         receipt[weapon] = dict(sheet=path.name, cell=[side, side], facings=8, rows=frames,
                                source_graph_actions=actions, regenerated=list(regenerated),
-                               column_bytes=columns.emit(parts))
+                               column_pool=columns.name, column_bytes=columns.size - bytes_before)
         timing.append(tuple(frames[state]["duration"] for state in ("idle", "walk", "crouch", "dead")
                             if state in frames))
+    for pool in pools.values():
+        pool.emit(parts)
     pose_count = 0
     definitions = []
     for state, count in ACTOR_ROWS:
@@ -2112,10 +2191,7 @@ def art(baked, viewmodels, output, used, gun_used, source_cache, framing, collec
     release_poses = [pack_gun(f"pp_release_{i}", path) for i, path in enumerate(release_paths)]
     parts.append("const uint32_t *const halo_pp_release_poses[4] = {" + ",".join(release_poses) + "};\n")
     frames["plasma_pistol"]["release"] = [path.name for path in release_paths]
-    release_flash = folder / "plasma_pistol_release_flash.png"
-    charged_pose = pack_gun("pp_release_flash", release_paths[0], release_flash)
-    parts.append(f"const uint32_t *const halo_pp_release_flash = {charged_pose};\n")
-    frames["plasma_pistol"]["release_flash"] = release_flash.name
+    frames["plasma_pistol"]["release_projectile"] = framing["plasma_pistol_effects"]["release_projectile"]
     flame_paths = [folder / f"flamethrower_muzzle_{i}.png" for i in range(4)]
     flame_poses = [pack_gun(f"flame_muzzle_{i}", path) for i, path in enumerate(flame_paths)]
     parts.append("const uint32_t *const halo_flame_muzzle[4] = {" + ",".join(flame_poses) + "};\n")
@@ -2429,7 +2505,7 @@ def visor_art(baked, output, used, xbox_cache, pc_cache):
         for name in tiles:
             entry = emit(name, tile(name))
             code.append(f"static const visor_sprite visor_{name} = {entry};")
-        rows, reticles, scopes, labels, tuning, receipt = [], [], [], [], [], {}
+        rows, reticles, scopes, labels, tuning, warnings, receipt = [], [], [], [], [], [], {}
         for key, _ in WEAPONS:
             icon = folder / f"weapon_icon_{key}.png"
             used.add(icon)
@@ -2452,10 +2528,51 @@ def visor_art(baked, output, used, xbox_cache, pc_cache):
             aim_overlay = None
             scope_entries = []
             focus_reticle = False
+            warning = None
+            warning_c = "{0}"
             for crosshair in cache.block(interface.address + interface_fields["crosshairs"],
                                          "WeaponHUDInterfaceCrosshair", 64):
                 kind, = cache.value(crosshair, "WeaponHUDInterfaceCrosshair", "crosshair type", "<h")
                 bitmap = cache.dependency(crosshair + crosshair_fields["crosshair bitmap"])
+                if bitmap and kind == 6:
+                    entries = cache.block(crosshair + crosshair_fields["crosshair overlays"],
+                                          "WeaponHUDInterfaceCrosshairOverlay", 64)
+                    if len(entries) != 1:
+                        raise ValueError(f"Unexpected source battery warning overlays for {key}")
+                    overlay = entries[0]
+                    mode = "WeaponHUDInterfaceCrosshairOverlay"
+                    value = lambda field, fmt: cache.value(overlay, mode, field, fmt)
+                    sequence, = value("sequence index", "<h")
+                    flags, = value("flags", "<I")
+                    flash_flags, = value("flash flags", "<H")
+                    default, = value("default color", "<I")
+                    flashing, = value("flashing color", "<I")
+                    periods = [value(field, "<f")[0] for field in
+                               ("flash period", "flash delay", "flash length")]
+                    flashes, = value("number of flashes", "<h")
+                    cutoff, = cache.value(interface.address, "WeaponHUDInterface", "age cutoff", "<h")
+                    offset = value("anchor offset", "<2h")
+                    scale = value("width scale", "<2f")
+                    if flags != 1 or flash_flags or default or not 0 < cutoff <= 100 or flashes < 1:
+                        raise ValueError(f"Unsupported source battery warning flags for {key}")
+                    image, registration = cache.sprites(bitmap, sequence)[0]
+                    image = image.resize((max(1, round(image.width * scale[0] * 384 / 640)),
+                                          max(1, round(image.height * scale[1] * 224 / 480))),
+                                         Image.Resampling.LANCZOS)
+                    shades = [outlined(f"battery_warning_{key}_{shade}", image, shade, 55)
+                              for shade in (1, 2, 3)]
+                    period, delay, length = [round(seconds * 400) for seconds in periods]
+                    if not period or not length or any(v < 0 or v > 65535 for v in (period, delay, length)):
+                        raise ValueError(f"Invalid source battery warning timing for {key}")
+                    dx, dy = round(offset[0] * 384 / 640), round(offset[1] * 224 / 480)
+                    warning_c = (f"{{{dx},{dy},{period},{delay},{length},{flashes},{cutoff},"
+                                 + "{" + ",".join(shades) + "}}")
+                    warning = dict(state=6, state_name="flash_total_battery", bitmap=bitmap.name,
+                                   sequence=sequence, flags=flags, flash_flags=flash_flags,
+                                   default_color=f"{default:08x}", flashing_color=f"{flashing:08x}",
+                                   source_offset=offset, vb_offset=[dx, dy], source_scale=scale,
+                                   registration=registration, source_seconds=periods, flashes=flashes,
+                                   remaining_battery_percent_cutoff=cutoff)
                 if not bitmap or kind not in (0, 1):
                     continue
                 for overlay in cache.block(crosshair + crosshair_fields["crosshair overlays"],
@@ -2501,7 +2618,8 @@ def visor_art(baked, output, used, xbox_cache, pc_cache):
             scopes.extend(scope_entries)
             if not focus_reticle:
                 labels.append("{{{0},{0}},{{0},{0}}}")
-            receipt[key] = dict(interface=interface.name, weapon=weapon.name, reticle=aim_overlay,
+            warnings.append(warning_c)
+            receipt[key] = dict(interface=interface.name, weapon=weapon.name, low_battery_warning=warning, reticle=aim_overlay,
                                 reticle_ranges=[near, far, intersects], autoaim_range=assist,
                                 zoom=zoom, scope_overlays=len(scope_entries))
     code.append("static const visor_sprite visor_weapons[] = {" + ",".join(rows) + "};")
@@ -2509,14 +2627,22 @@ def visor_art(baked, output, used, xbox_cache, pc_cache):
     code.append("static const visor_scope visor_sniper_scope[] = {" + ",".join(scopes) + "};")
     code.append("static const visor_sprite visor_zoom_labels[][2][2] = {" + ",".join(labels) + "};")
     code.append("const halo_reticle_tuning halo_reticle_tunings[] = {" + ",".join(tuning) + "};")
-    for key in ("turret", "warthog", "ghost", "banshee", "scorpion"):
+    code.append("#define HALO_LOW_BATTERY_WARNINGS 1")
+    code.append("static const struct { int16_t x,y; uint16_t period,delay,length,count,cutoff; "
+                "visor_sprite shades[3]; } visor_low_battery[] = {" + ",".join(warnings) + "};")
+    mounted_manifest = baked / "vehicles/hud/manifest.json"
+    used.add(mounted_manifest)
+    mounted = read_json(mounted_manifest)["vehicles"]
+    mounted_receipt = {}
+    for key in ("turret", "warthog", "ghost", "banshee", "scorpion", "rwarthog"):
         reticle = baked / f"vehicles/hud/{key}.png"
         used.add(reticle)
         with Image.open(reticle) as image:
             entry = outlined(f"aim_{key}", image, 3)
             code.append(f"static const visor_sprite visor_{key}_reticle = {entry};")
+        mounted_receipt[key] = dict(mounted[key], image_sha256=sha(reticle))
     (output / "halo_visor.h").write_text("\n".join(code) + "\n", encoding="ascii")
-    return dict(weapons=receipt, motion_tracker=tracker)
+    return dict(weapons=receipt, motion_tracker=tracker, mounted=mounted_receipt)
 
 
 def pcm4(mono, input_rate, gain, minimum_peak=0, *, loop=False):
@@ -2808,6 +2934,19 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
             ranges.append((0, 0))
         blob.extend(clip)
     loops, engine_receipt = vehicle_engine_loops(baked, used, blob)
+    banshee_cache = named_cache("deathisland")
+    banshee_fuel = banshee_cache.tag("proj", r"vehicles\banshee\mp_banshee fuel rod")
+    banshee_effect = banshee_cache.dependency(banshee_fuel.address + banshee_cache.fields("Projectile")["effect"])
+    banshee_sound, = effect_sounds(banshee_cache, banshee_effect)
+    shared = world_receipts["explode_fuel_rod"]
+    recording = xbox_sound.SoundTag(banshee_cache, banshee_sound.name)
+    bounds = banshee_cache.value(banshee_sound.address, "Sound", "minimum distance", "<2f")
+    raw_sha = hashlib.sha256(recording.raw(shared["permutation"])).hexdigest()
+    if raw_sha != shared["source_sha256"] or bounds != tuple(shared["authored_distance"]):
+        raise ValueError("Banshee detonation no longer matches the shared native fuel rod recording")
+    banshee_audio = dict(source_cache=banshee_cache.name, projectile=banshee_fuel.name, effect=banshee_effect.name,
+                          source_tag=banshee_sound.name, authored_distance=bounds, source_sha256=raw_sha,
+                          cue=shared["cue"], pcm_sha256=shared["pcm_sha256"])
     (output / "combat_audio.bin").write_bytes(blob)
     content = '#include <stdint.h>\nconst uint32_t halo_effect_pcm[][2] = {\n'
     content += ''.join(f"    {{{offset},{samples}}},\n" for offset, samples in rows)
@@ -2826,6 +2965,7 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
                        world_audio=dict(cues=world_receipts, projectile_responses=impact_receipt,
                                         gba_charged_bolt_wall_impact="impact_plasma"),
                        vehicle_engine_loops=engine_receipt,
+                       banshee_detonation=banshee_audio,
                        sha256=hashlib.sha256(blob).hexdigest())
 
 
@@ -3094,6 +3234,168 @@ def menu_music(gba, output):
                 sha256=hashlib.sha256(blob).hexdigest())
 
 
+PORTAL_FIELD_TAG = r"scenery\teleporter_shield\teleporter"
+PORTAL_FIELD_ASSETS = ("shield.json", "shield_static.png", "shield_plasma.png")
+
+
+def portal_field_source(gba, baked, output, portal_cache):
+    """Reuse a receipt-backed bake or derive just the source field for older caches."""
+    root = baked.parent / "traversal"
+    receipt_path = baked.parent.parent / "receipt.json"
+    shared = {}
+    if receipt_path.is_file():
+        receipt = read_json(receipt_path)
+        if Path(receipt.get("baked", "")).resolve() == baked.resolve():
+            shared = receipt.get("shared_assets", {})
+    assets = {name: shared.get("assets-local/traversal/" + name) for name in PORTAL_FIELD_ASSETS}
+    if any(assets.values()):
+        if any(digest is None or sha(root / name) != digest for name, digest in assets.items()):
+            raise ValueError("Teleporter field mask differs from the selected GBA bake")
+        return root, {}
+
+    # The older receipt does not authenticate these files. Run the selected GBA
+    # source recipe into this build's private output and bind its source hashes.
+    import bake_teleporter as baker
+    import sources
+
+    recipe = Path(baker.__file__).resolve()
+    if recipe != (gba / "tools/bake/bake_teleporter.py").resolve():
+        raise ValueError("Teleporter field recipe did not resolve from the selected GBA checkout")
+    # The shared scenery also appears in caches that omit its shader textures.
+    key = "beavercreek"
+    source = portal_cache.resolve()
+    source_hashes = {"cache": sha(source), "recipe": sha(recipe)}
+    root = output / "portal-source"
+    previous_root, previous_lookup = baker.TRAV, sources.cache_path
+    try:
+        baker.TRAV = root
+        sources.cache_path = lambda name: source if name == key else previous_lookup(name)
+        if baker.main([key]) != 0:
+            raise ValueError("Source teleporter field bake returned an error")
+    finally:
+        baker.TRAV, sources.cache_path = previous_root, previous_lookup
+    if source_hashes != {"cache": sha(source), "recipe": sha(recipe)}:
+        raise ValueError("Teleporter source or recipe changed during import")
+    return root, dict(cache=str(source), cache_sha256=source_hashes["cache"],
+                      recipe=str(recipe), recipe_sha256=source_hashes["recipe"])
+
+
+def portal_fields(baked, output, playable_maps, *, gba, portal_cache):
+    """Project existing source shield triangles and UV masks into angle cells."""
+    offsets = [0]
+    positions = []
+    maps = {}
+    for key in playable_maps:
+        target = output if key == "beavercreek" else output / key
+        scenery = read_json(target / "extracted/objects.json")["scenery"]["instances"]
+        authored = [row for row in scenery if row["tag"] == PORTAL_FIELD_TAG and not row["not_placed"]]
+        maps[key] = len(authored)
+        for row in authored:
+            x, y, z = point(row["position"])
+            yaw, pitch, roll = row["rotation"]
+            if abs(pitch) > 0.00001 or abs(roll) > 0.00001:
+                raise ValueError(f"{key}: teleporter field requires tilted projection")
+            positions.append((x, y, z, round(yaw * 512 / math.pi) & 1023))
+        offsets.append(len(positions))
+    if len(positions) > 65535:
+        raise ValueError("Teleporter scene table exceeds index range")
+    offset_text = ",".join(map(str, offsets))
+    placement_header = [
+        "typedef struct { fx x, y, z; uint16_t yaw; } halo_portal_field;",
+        "static const uint16_t halo_portal_field_offsets[] = {" + offset_text + "};",
+    ]
+    header_path = output / "halo_portal_fields.h"
+    if not positions:
+        header_path.write_text("\n".join(placement_header + [
+            "#define HALO_PORTAL_FIELD_WIDTH 0", "#define HALO_PORTAL_FIELD_HEIGHT 0",
+            "static const halo_portal_field halo_portal_fields[1] = {{0}};",
+            "static const vbe_sprite halo_portal_field_sprites[8][4] = {{{0}}};", "",
+        ]), encoding="ascii")
+        return dict(scenes=0, arenas=maps, assets={})
+
+    root, derived = portal_field_source(gba, baked, output, portal_cache)
+    source_path, static_path, plasma_path = (root / name for name in PORTAL_FIELD_ASSETS)
+    inputs = (source_path, static_path, plasma_path)
+    asset_hashes = {p.name: sha(p) for p in inputs}
+    model = read_json(source_path)
+    if model["source"]["scenery"] != PORTAL_FIELD_TAG:
+        raise ValueError("Teleporter field source does not match authored scenery")
+
+    triangles = np.asarray(model["triangles"], dtype=np.float64)
+    if triangles.ndim != 3 or triangles.shape[1:] != (3, 5) or not np.isfinite(triangles).all():
+        raise ValueError("Invalid source teleporter triangles")
+    if triangles.size == 0:
+        raise ValueError("Empty source teleporter model")
+    bottom, top = triangles[:, :, 2].min(), triangles[:, :, 2].max()
+    diameter = 2 * np.hypot(triangles[:, :, 0], triangles[:, :, 1]).max()
+    if not 0 < top - bottom <= 3 or not 0 < diameter <= 3:
+        raise ValueError("Teleporter model exceeds supported source bounds")
+    with Image.open(static_path) as image:
+        static = np.array(image.convert("L"), dtype=np.float64) / 255
+    with Image.open(plasma_path) as image:
+        plasma = np.array(image.convert("L"), dtype=np.float64) / 255
+    if static.shape != (64, 64) or plasma.shape != static.shape:
+        raise ValueError("Unexpected teleporter model mask dimensions")
+
+    def sample(bitmap, u, v):
+        return bitmap[(v * 64).astype(np.int32) % 64, (u * 64).astype(np.int32) % 64]
+
+    width, height = 32, 48
+    yy, xx = np.mgrid[0:height, 0:width]
+    x = (xx + 0.5) * (diameter / width) - diameter / 2
+    y = top - (yy + 0.5) * ((top - bottom) / height)
+    order = np.array([0, 2, 1, 3])[xx[0] % 4]
+    art, entries = [], []
+    columns = ActorColumns("portal_field")
+    periods = model["scroll_periods_s"]
+    for facing in range(8):
+        heading = facing * math.pi / 4
+        right = np.array([math.sin(heading), -math.cos(heading)])
+        for frame in range(4):
+            intensity = np.zeros((height, width))
+            time = 0.32 * frame
+            for triangle in triangles:
+                xy = np.column_stack((triangle[:, :2] @ right, triangle[:, 2]))
+                a, b, c = xy
+                area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+                if abs(area) < 1e-8:
+                    continue
+                s = ((x - a[0]) * (c[1] - a[1]) - (y - a[1]) * (c[0] - a[0])) / area
+                t = ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / area
+                uv = triangle[0, 3:] + s[:, :, None] * (triangle[1, 3:] - triangle[0, 3:])
+                uv += t[:, :, None] * (triangle[2, 3:] - triangle[0, 3:])
+                u, v = uv[:, :, 0], uv[:, :, 1]
+                authored_mask = sample(static, u, v)
+                layers = [sample(plasma, u + time / pu, v + time / pv) for pu, pv in periods.values()]
+                value = authored_mask * np.minimum(1.0, sum(layers))
+                inside = (s >= 0) & (t >= 0) & (s + t <= 1)
+                intensity = np.maximum(intensity, np.where(inside, value, 0.0))
+            # Native shades preserve the source energy mask with transparent gaps.
+            # Group adjacent rows to keep the source mask legible without
+            # producing many separate open ranges in each projected column.
+            bands = intensity.reshape(height // 3, 3, width).mean(axis=1)
+            mask = bands > (0.15 + order * 0.12)
+            entries.append(columns.add(np.repeat(mask, 3, axis=0).astype(np.uint8) * 3))
+    sprite_bytes = columns.emit(art)
+
+    header = [f"#define HALO_PORTAL_FIELD_WIDTH {fx(diameter * SCALE)}",
+              f"#define HALO_PORTAL_FIELD_HEIGHT {fx((top - bottom) * SCALE)}",
+              *placement_header, "static const halo_portal_field halo_portal_fields[] = {"]
+    for x, y, z, yaw in positions:
+        header.append(f"    {{{fx(x)},{fx(y + bottom * SCALE)},{fx(z)},{yaw}}},")
+    header += ["};", *art, "static const vbe_sprite halo_portal_field_sprites[8][4] = {"]
+    header.extend("    {" + ",".join(entries[i:i + 4]) + "}," for i in range(0, len(entries), 4))
+    header.append("};")
+    if asset_hashes != {p.name: sha(p) for p in inputs}:
+        raise ValueError("Teleporter field assets changed during projection")
+    header_path.write_text("\n".join(header) + "\n", encoding="ascii")
+    return dict(source=model["source"], representation="eight source model views, four stippled phases",
+                width_m=round(diameter * SCALE, 5), height_m=round((top - bottom) * SCALE, 5),
+                packed_sprite_bytes=sprite_bytes,
+                triangles=len(triangles), arenas=maps, scenes=len(positions),
+                assets=asset_hashes, regenerated=derived)
+
+
 def source_arena(key, cache, gba, baked, output, collections, *, xbox=False, pc_source=None,
                  map_cache=None, packed_collision=False, wall_textures=False, surface_textures=False):
     output.mkdir(parents=True, exist_ok=True)
@@ -3190,6 +3492,7 @@ def generate(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, output, playable
     if shared_maps:
         pc_rules_maps = sum(r["geometry"]["pc_rules"] is not None for r in receipts)
         print(f"Retail PC rules for {pc_rules_maps}/{shared_maps} shared arenas", flush=True)
+    portals = portal_fields(baked, output, playable_maps, gba=gba, portal_cache=cache)
     used, gun_used = set(), set()
     viewmodels = shared_viewmodels or output / "viewmodels"
     pc_weapon_cache = pc_v5_maps / "dangercanyon.map"
@@ -3244,8 +3547,10 @@ def generate(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, output, playable
     print(f"Map browser: {previews}/{len(MAPS)} source previews; playable: "
           + ", ".join(receipt["title"] for receipt in receipts), flush=True)
     (output / "import.json").write_text(json.dumps(
-        dict(**receipts[0], arenas=receipts, menu=menu_receipt, visor=visor_receipt,
+        dict(**receipts[0], arenas=receipts, menu=menu_receipt, visor=visor_receipt, portal_fields=portals,
              audio_mode="VSU 4-bit PCM", audio=audio_names, combat_audio=combat_audio,
+             vehicle_cameras=mounted_cameras(tank_cache, audio_pc_cache),
+             vehicle_contact=vehicle_contact_damage(tank_cache, audio_pc_cache),
              menu_music=music_receipt, first_person_frames=frames,
              first_person_packing=gun_packing, third_person_frames=actor_frames,
              combat_effects=effects_receipt,

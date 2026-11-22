@@ -21,12 +21,11 @@ def is_output_path(path):
     except ValueError:return False
     return bool(parts) and parts[0] in ('assets-local','build','private')
 if not is_output_path(OUT):raise ValueError('Bake output must remain in this project\'s ignored output folders')
-PROJECTS = Path(r'C:\Users\Kevin Boggs\Desktop\ClaudeProjects')
-SNES = PROJECTS / 'HaloSNES-SuperFX'
+INPUTS = ROOT / 'assets-local' / 'inputs'
 
 # Installer settings (assets-local/installer.json, ignored; see installer/ and
 # docs/INSTALLER.md). Precedence: environment variable > installer.json > the
-# historical defaults below. HCE_GBA_INSTALLER_CONFIG names another file.
+# defaults under assets-local/inputs. HCE_GBA_INSTALLER_CONFIG names another file.
 INSTALLER_CONFIG = Path(os.environ.get('HCE_GBA_INSTALLER_CONFIG', ROOT / 'assets-local' / 'installer.json'))
 
 
@@ -50,16 +49,16 @@ def _setting(env, key, default):
 
 
 XBOX_MAPS = _setting('HCE_GBA_XBOX_MAPS', 'xbox_maps',
-                     SNES / 'build/installer-v042-owned-sources/staging/xbox/maps')
+                     INPUTS / 'xbox/maps')
 # PC multiplayer maps (fuel rod gun, flamethrower ...) as the user's own Invader-normalized
 # Xbox-v5 intermediates; retail PC v7 caches are not read directly.
 PC_V5_MAPS = _setting('HCE_GBA_PC_V5_MAPS', 'pc_v5_maps',
-                      PROJECTS / 'Halo64-PC-Expansion/source/build/xbox/disc/maps')
+                      INPUTS / 'pc-v5/maps')
 DEFINITIONS = _setting('HCE_GBA_INVADER_DEFS', 'invader_definitions',
-                       PROJECTS / 'Halo64/dependencies/invader/src/tag/hek/definition')
+                       INPUTS / 'invader/src/tag/hek/definition')
 # Optional fallback for the six PC-only multiplayer map cards: the user's PC install's
 # extracted HEK UI tags (only used when PC_MAPS has no ui.map + bitmaps.map).
-PC_HEK_TAGS = _setting('HCE_GBA_PC_HEK_TAGS', 'pc_hek_tags', PROJECTS / 'Halo64-PC-Expansion/assets/tags-pc-ui')
+PC_HEK_TAGS = _setting('HCE_GBA_PC_HEK_TAGS', 'pc_hek_tags', INPUTS / 'pc-tags')
 # Retail PC v7 caches (optional): the fuel rod gun's sounds (audio/pcmap.py) and, from ui.map +
 # bitmaps.map, the six PC-only multiplayer map cards (pc_bitmap.py).
 PC_MAPS = _setting('HCE_GBA_PC_MAPS', 'pc_maps', XBOX_MAPS.parent.parent / 'pc' / 'maps')

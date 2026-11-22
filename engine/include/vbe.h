@@ -212,10 +212,13 @@ typedef struct {
     const vbe_sprite *sprite;
     const uint8_t    *remap;  /* four entries: pixel value to shade */
     uint8_t           flip;
-    uint8_t           column_mask; /* zero draws every column, otherwise a repeating 4-bit mask */
+    uint8_t           column_mask; /* low bits repeat over columns; zero uses all columns */
     uint8_t           split_row; /* nonzero clips the main sprite at this source row */
     const vbe_sprite *lower_sprite; /* optional same-size sprite behind the main sprite */
 } vbe_billboard;
+
+/* Full-bright masked scenery yields if a run would exhaust world spans. */
+#define VBE_BILLBOARD_GLOW 0x80u
 
 /* The list stays in use until replaced, and must outlive the render calls. */
 void vbe_set_billboards(const vbe_billboard *list, int count);

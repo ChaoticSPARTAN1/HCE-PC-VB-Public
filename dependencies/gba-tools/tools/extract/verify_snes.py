@@ -7,9 +7,11 @@ consumes today: render mesh (vertex/triangle/material counts, positions, uvs,
 light, triangle order), collision tables (exact rows), spawns, and pickup
 placements/respawn periods. Exits non-zero on any mismatch. Only runs where the
 SNES lane's private folder exists (a developer check, not an installer step).
+Set HCE_GBA_SNES_INTERMEDIATES to the source directory.
 """
 import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -19,7 +21,7 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import extract_map  # noqa: E402
 
-SNES = Path(r'C:\Users\Kevin Boggs\Desktop\ClaudeProjects\HaloSNES-SuperFX\private')
+SNES = Path(os.environ.get('HCE_GBA_SNES_INTERMEDIATES') or HERE.parents[1] / 'assets-local/inputs/snes')
 PICKUPS = SNES / 'claude-features-v25' / 'pickups-v25-data' / 'data.json'
 
 

@@ -25,6 +25,10 @@ static uint8_t save_data[64];
 void plat_init(void) {}
 uint32_t plat_pad(void) { return pad_now; }
 void plat_pad_buffer_enable(int enabled) { (void)enabled; }
+void plat_pad_history_mode(int local) { (void)local; }
+int plat_pad_history_lost(void) { return 0; }
+uint32_t plat_pad_resync(void) { return pad_now; }
+uint32_t plat_pad_trim(uint32_t now, uint32_t keep) { (void)now; (void)keep; return pad_now; }
 uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback) { (void)clock; return fallback; }
 uint32_t plat_ticks(void) { return ticks_now & 0xFFFFu; }
 uint32_t *plat_left(void) { return buffers[back * 2]; }

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
 from build_halo import DEFAULT_GBA
 from halo_import import ARENA_PACK_LABELS, ARENA_PACKS, MAPS, XBOX_MAP_COUNT
+from installer_paths import INSTALLER_RESULT_PREFIX, confined_path, local_build_folder, read_installer_result
 
 PACKS_BY_LABEL = {label: key for key, label in ARENA_PACK_LABELS.items()}
 PACKS_BY_LABEL["All 19 maps (16 MiB)"] = "all-maps"
@@ -27,7 +28,7 @@ class Installer:
         self.window = window
         self.messages = queue.Queue()
         self.running = False
-        self.output_folder = ROOT / "build/halo"
+        self.output_folder = None
         self.verify_after_build = tk.BooleanVar(value=False)
         self.derive_bake = tk.BooleanVar(value=False)
         self.xbox = tk.StringVar()
@@ -52,7 +53,7 @@ class Installer:
         frame.pack(fill="both", expand=True)
         frame.columnconfigure(1, weight=1)
         frame.rowconfigure(13, weight=1)
-        ttk.Label(frame, text="Build from your Halo Xbox and PC map folders",
+        ttk.Label(frame, text="Build HCE+PC_VB from your own game map folders",
                   font=("Segoe UI", 12, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
         fields = (
             ("Xbox maps folder", self.xbox),
@@ -86,9 +87,13 @@ class Installer:
             row=10, column=0, columnspan=3, sticky="w", pady=3)
         ttk.Label(frame, text="Selecting retail PC maps with no normalized folder prepares private caches using Invader and FFmpeg.\n"
                   "Fresh asset baking takes longer and uses Blender for vehicle sprites. Blank paths use local defaults.\n"
-                  "To reuse a completed private bake, select its baked asset folder. The installer checks its receipt.\n"
+                  "Select a completed private bake to reuse it. Recognized receipt-backed bakes are verified.\n"
+                  "Use a fresh bake for a fully recorded conversion; legacy bake folders have no complete receipt check.\n"
                   "Hill boundaries, Race checkpoints and vehicle starts come from the selected map files.\n"
-                  "The HyperFlash32 set covers all 19 maps. Use the same pack and revision on both linked consoles.").grid(
+                  "For PC vehicle variants, choose PC rules where offered, then All Allowed in match setup.\n"
+                  "Source Default can have no vehicles for a game type. Saved Display settings override the initial resolution.\n"
+                  "HyperFlash32 requires the 4 MiB packs; the separate 16 MiB all-map ROM is for compatible devices/emulators.\n"
+                  "The set covers all 19 maps. Use the same pack and revision on both linked consoles.").grid(
             row=11, column=0, columnspan=3, sticky="w", pady=3)
         actions = ttk.Frame(frame)
         actions.grid(row=12, column=0, columnspan=3, sticky="ew", pady=8)
@@ -147,7 +152,7 @@ class Installer:
     def update_pack_maps(self, *_):
         pack = PACKS_BY_LABEL[self.pack.get()]
         if pack == "all-maps":
-            self.pack_maps.set("All 19 playable maps. Requires a 16 MiB cartridge or emulator.")
+            self.pack_maps.set("All 19 playable maps. Requires a 16 MiB-compatible device or emulator; use the pack set for HyperFlash32.")
             return
         if pack == "hyperflash-set":
             self.pack_maps.set("All 19 maps across eight numbered ROMs for HyperFlash32.")
@@ -163,16 +168,27 @@ class Installer:
         maps = "map" if len(keys) == 1 else "maps"
         summary = f"{len(keys)} playable {maps} · " + ", ".join(MAP_TITLES[key] for key in keys)
         if any(key in keys for key, _ in MAPS[XBOX_MAP_COUNT:]):
-            summary += "\nEnable Vehicles for the map's Warthogs and Ghosts. Placements vary by game type."
+            summary += "\nVehicle types and starts follow the selected Xbox/PC rules and game type. Choose All Allowed to enable the available pool."
         elif "bloodgulch" in keys:
-            summary += "\nEnable Vehicles in match setup to use the Warthog and Ghost."
+            summary += "\nXbox/PC rules select the vehicle pool; choose All Allowed in match setup to enable it."
         if any(key in keys for key in ("deathisland", "gephyrophobia", "infinity")):
-            summary += " Banshee and Gun Turret placements are also available."
+            summary += " PC Banshee and Shade starts are included where authored."
         self.pack_maps.set(summary)
 
     def open_output(self):
-        self.output_folder.mkdir(parents=True, exist_ok=True)
-        os.startfile(self.output_folder)
+        try:
+            output_root = confined_path(ROOT, "build/halo")
+            if self.output_folder is None:
+                folder = output_root
+                folder.mkdir(parents=True, exist_ok=True)
+            else:
+                folder = confined_path(output_root, self.output_folder.relative_to(output_root), must_exist=True)
+            if not folder.is_dir():
+                raise ValueError("The local build folder is unavailable")
+            os.startfile(folder)
+        except (OSError, ValueError) as exc:
+            self.append(str(exc) + "\n")
+            self.status.set("Could not open local build folder")
 
     def append(self, text):
         self.log.configure(state="normal")
@@ -184,7 +200,7 @@ class Installer:
         if self.running:
             return
         args = [sys.executable, "-B", "-u", str(ROOT / "tools/build_halo.py"),
-                "--gba", self.gba.get().strip() or str(DEFAULT_GBA)]
+                "--installer-result", "--gba", self.gba.get().strip() or str(DEFAULT_GBA)]
         pack = PACKS_BY_LABEL[self.pack.get()]
         if pack in ("all-maps", "hyperflash-set"):
             args.append(f"--{pack}")
@@ -215,30 +231,38 @@ class Installer:
     def run_build(self, args, verify):
         output = None
         try:
+            local_build_folder(ROOT, "runs")
+            if "--hyperflash-set" in args:
+                local_build_folder(ROOT, "hyperflash32")
             if Path(args[0]).name.lower() == "pythonw.exe":
                 args[0] = str(Path(args[0]).with_name("python.exe"))
             env = dict(os.environ, PYTHONIOENCODING="utf-8")
             with subprocess.Popen(args, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                   errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as proc:
-                set_output = None
+                result_line = None
+                duplicate_result = False
                 for line in proc.stdout:
-                    self.messages.put(("log", line))
-                    if line.startswith("HyperFlash32 set "):
-                        set_output = Path(line.removeprefix("HyperFlash32 set ").strip())
-                    elif line.startswith("ROM "):
-                        output = Path(line.removeprefix("ROM ").strip()).parent
+                    if line.startswith(INSTALLER_RESULT_PREFIX):
+                        duplicate_result = duplicate_result or result_line is not None
+                        result_line = line
+                    else:
+                        self.messages.put(("log", line))
                 code = proc.wait()
-            output = (set_output or output) if code == 0 else None
-            if code == 0 and output is not None and verify:
+            if code == 0:
+                if result_line is None or duplicate_result:
+                    raise ValueError("Expected exactly one installer build result")
+                kind, manifest = read_installer_result(ROOT, result_line)
+                output = manifest.parent
+            if code == 0 and verify:
                 self.messages.put(("status", "Verifying maps in Lemur..."))
-                evidence = output / "installer-verification"
+                evidence = confined_path(output, "installer-verification")
                 verify_args = [args[0], "-B", "-u", str(ROOT / "tools/verify_halo_set.py"),
                                "--evidence", str(evidence), "--objectives"]
-                if set_output:
-                    verify_args.append(str(output / "builds.json"))
+                if kind == "set":
+                    verify_args.append(str(manifest))
                 else:
-                    verify_args.extend(("--manifest", str(output / "manifest.json")))
+                    verify_args.extend(("--manifest", str(manifest)))
                 with subprocess.Popen(verify_args, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                       errors="replace", creationflags=subprocess.CREATE_NO_WINDOW) as proc:
@@ -248,6 +272,10 @@ class Installer:
                 status = "Build verified" if code == 0 else f"Build saved. Verification failed ({code})"
             else:
                 status = "Build complete" if code == 0 else f"Build failed ({code})"
+            self.messages.put(("done", (status, output)))
+        except ValueError as exc:
+            self.messages.put(("log", str(exc) + "\n"))
+            status = "Build saved. Verification path unavailable" if output else "Build result unavailable"
             self.messages.put(("done", (status, output)))
         except OSError as exc:
             self.messages.put(("log", str(exc) + "\n"))

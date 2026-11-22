@@ -39,7 +39,7 @@ static void bot_fire(const actor *a, actor_cmd *cmd, int id, fx distance)
 }
 #endif
 
-static int nearest_node(fx x, fx y, fx z)
+static int nearest_linear(fx x, fx y, fx z)
 {
     uint32_t i, n = arena.head->nav;
     int best = 0;
@@ -47,7 +47,13 @@ static int nearest_node(fx x, fx y, fx z)
 
     for (i = 0; i < n; i++) {
         const nav_point *p = &arena.nav[i];
-        fx d = fx_dist2d(p->x - x, p->z - z) + 2 * nav_height_distance(p->y - y);
+        fx dx = p->x - x, dz = p->z - z;
+        fx ax = dx < 0 ? -dx : dx;
+        fx az = dz < 0 ? -dz : dz;
+        fx hi = ax > az ? ax : az;
+        fx lo = ax > az ? az : ax;
+        fx d = hi - (hi >> 5) + (lo >> 1) - (lo >> 4) +
+               2 * nav_height_distance(p->y - y);
 
         if (d < best_d) {
             best_d = d;
@@ -56,6 +62,87 @@ static int nearest_node(fx x, fx y, fx z)
     }
     return best;
 }
+
+#ifdef HALO_IMPORT
+typedef struct {
+    const uint16_t *order;
+    const nav_point *points;
+    nav_point query;
+    fx best_distance;
+    unsigned best;
+} nav_search;
+
+static void nav_consider(nav_search *s, unsigned id, const nav_point *p)
+{
+    fx dx = p->x - s->query.x, dz = p->z - s->query.z;
+    fx ax = dx < 0 ? -dx : dx, az = dz < 0 ? -dz : dz;
+    fx hi = ax > az ? ax : az, lo = ax > az ? az : ax;
+    fx d = hi - (hi >> 5) + (lo >> 1) - (lo >> 4) + 2 * nav_height_distance(p->y - s->query.y);
+
+    if (d < s->best_distance || (d == s->best_distance && id < s->best)) {
+        s->best_distance = d;
+        s->best = id;
+    }
+}
+
+static void nav_visit(nav_search *s, unsigned lo, unsigned hi)
+{
+    while (hi - lo > 8) {
+        unsigned mid = (lo + hi) >> 1;
+        unsigned code = s->order[mid], axis = code >> 14, id = code & 0x3fff;
+        const nav_point *p = &s->points[id];
+        fx delta, lower;
+
+        nav_consider(s, id, p);
+        if (axis == 0) delta = p->x - s->query.x;
+        else if (axis == 1) delta = p->y - s->query.y;
+        else delta = p->z - s->query.z;
+        if (delta >= 0) {
+            nav_visit(s, lo, mid);
+            lo = mid + 1;
+        } else {
+            nav_visit(s, mid + 1, hi);
+            hi = mid;
+            delta = -delta;
+        }
+        /* The other half lies beyond the split plane. A tie can still
+         * select a smaller original nav ID, so prune only strictly farther. */
+        lower = delta - (delta >> 5);
+        if (axis == 1) lower += lower;
+        if (lower > s->best_distance) return;
+    }
+    for (; lo < hi; ++lo) {
+        unsigned id = s->order[lo];
+        nav_consider(s, id, &s->points[id]);
+    }
+}
+
+static int nearest_node(fx x, fx y, fx z)
+{
+    const unsigned limit = 0x10000000u;
+    unsigned n = arena.head->nav;
+    nav_search search;
+
+    /* Older packs have no order table. Out-of-range inputs use the original
+     * scan, including its V810 signed wraparound and tie behavior. */
+    if ((unsigned)x + limit > 2 * limit || (unsigned)y + limit > 2 * limit ||
+        (unsigned)z + limit > 2 * limit || !n || n >= 16384 ||
+        arena.head->off_hops - arena.head->off_nav != ((n * 14u + 7u) & ~3u) ||
+        *(const uint32_t *)(arena.nav + n) != 0x3149444eu)
+        return nearest_linear(x, y, z);
+    search.order = (const uint16_t *)((const uint32_t *)(arena.nav + n) + 1);
+    search.points = arena.nav;
+    search.query.x = x;
+    search.query.y = y;
+    search.query.z = z;
+    search.best = 0;
+    search.best_distance = INT32_MAX;
+    nav_visit(&search, 0, n);
+    return (int)search.best;
+}
+#else
+#define nearest_node nearest_linear
+#endif
 
 #ifdef HALO_IMPORT
 #define NAV_RAY_LIMIT 8

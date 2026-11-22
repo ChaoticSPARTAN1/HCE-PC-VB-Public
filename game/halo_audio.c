@@ -190,7 +190,7 @@ void halo_engine_update(int active)
 
         loop = halo_engine_pcm[v->kind];
         if (v->alive && loop[1]) {
-            fx top = vehicles[v->kind].top;
+            fx top = vehicle_top_speed(v);
             fx speed = fx_dist2d(v->vx, v->vz);
             unsigned fraction = top <= 0 || speed >= top ? 256 : (unsigned)(speed * 256 / top);
             pitch = loop[2] + ((loop[3] - loop[2]) * fraction >> 8);

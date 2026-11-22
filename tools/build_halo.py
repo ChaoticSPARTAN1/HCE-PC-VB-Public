@@ -13,8 +13,10 @@ import tempfile
 import sys
 
 from halo_import import ARENA_PACKS, MAPS, ROOT, SCALE, WEAPONS, XBOX_MAP_COUNT, generate, read_json, sha
+from installer_paths import INSTALLER_RESULT_PREFIX, local_build_folder
 
-DEFAULT_GBA = ROOT / "dependencies/gba-tools"
+BUNDLED_GBA = ROOT / "dependencies/gba-tools"
+DEFAULT_GBA = BUNDLED_GBA if BUNDLED_GBA.is_dir() else ROOT.parent / "Halo CE GBA"
 BAKED_REL = "private/content-026-20261102/project/assets-local/baked"
 OUT = ROOT / "build/halo"
 BIN = ROOT / "tools-local/vuengine-tools/win/gcc/bin"
@@ -23,7 +25,7 @@ BUILD_SCRIPTS = ("build_halo.py", "halo_import.py", "halo_materials.py", "halo_r
                  "halo_surface_textures.py",
                  "halo_viewmodels.py", "halo_pc_scenario.py", "halo_source_prep.py", "halo_gba_bake.py",
                  "halo_vehicle_source.py", "halo_vehicle_frames.py", "gen_art.py", "gen_mechanics.py",
-                 "bspc.py", "ref_compare.py")
+                 "bspc.py", "ref_compare.py", "installer_paths.py")
 HYPERFLASH_STEMS = {
     "classic": "00 Halo Classic",
     "xbox-outdoor": "01 Halo Outdoor",
@@ -119,6 +121,7 @@ def mechanics(baked, gen):
     vehicle_source = read_json(baked / "vehicles/vehicles.json")["vehicles"]
     hog = vehicle_source["rwarthog"]
     warthog = vehicle_source["warthog"]
+    pc_warthog = vehicle_source["warthog_mp"]
     turret = vehicle_source["turret"]
     ghost = vehicle_source["ghost"]
     scout = ghost["vehicle"]
@@ -129,6 +132,9 @@ def mechanics(baked, gen):
     movement = hog["vehicle"]
     gun = hog["weapons"][0]
     magazine = gun["magazines"][0]
+    rocket = gun["triggers"][0]["projectile"]
+    rocket_damage = rocket["impact_damage"]
+    hog_gunner = next(row for row in hog["seats"] if row["marker"] == "gunner")
     markers = {marker["name"]: marker["model_space"] for marker in hog["model_markers"]}
     seat = next(row for row in hog["seats"] if row["marker"] == "passenger")
     seat_markers = (seat["marker"], seat["camera_marker"], "passenger enter")
@@ -140,7 +146,7 @@ def mechanics(baked, gen):
     mech.VEHICLES = [("ROCKET WARTHOG", len(hog["seats"]), movement["maximum_forward_speed"] * SCALE * 30,
                       movement["speed_acceleration"] * SCALE * 30**2, movement["turn_rate"],
                       round(hog["collision"]["maximum_body_vitality"]), 0, 0,
-                      hog["object"]["bounding_radius"] * SCALE / 2, 4),
+                      hog["object"]["bounding_radius"] * SCALE / 2, -1),
                      ("GUN TURRET", 1, 0, 0, turret["seats"][0]["yaw_rate_deg_s"],
                       round(turret["collision"]["maximum_body_vitality"]), 0, 0,
                       turret["object"]["bounding_radius"] * SCALE / 2, -1),
@@ -190,8 +196,9 @@ def mechanics(baked, gen):
              f"#define HALO_HOG_GUNNER_Y {round(markers['gunner'][2] * SCALE * 65536)}",
              f"#define HALO_HOG_CAMERA_Y {round(markers['camera gunner'][2] * SCALE * 65536)}",
              f"#define HALO_HOG_CAMERA_FORWARD {round(markers['camera gunner'][0] * SCALE * 65536)}",
-             f"#define HALO_HOG_MUZZLE_Y {round(markers['primary trigger'][2] * SCALE * 65536)}",
-             f"#define HALO_HOG_MUZZLE_FORWARD {round(markers['primary trigger'][0] * SCALE * 65536)}",
+             f"#define HALO_HOG_GUNNER_TURN {round(hog_gunner['yaw_rate_deg_s'] * 16384 / (360 * mech.TICK_HZ))}",
+             f"#define HALO_HOG_GUNNER_PITCH_MIN {round(hog_gunner['pitch_range_deg'][0] * 16384 / 360)}",
+             f"#define HALO_HOG_GUNNER_PITCH_MAX {round(hog_gunner['pitch_range_deg'][1] * 16384 / 360)}",
              f"#define HALO_HOG_PASSENGER_YAW {round(seat['yaw_max_deg'] * 16384 / 360)}",
              f"#define HALO_HOG_PASSENGER_PITCH_MIN {round(seat['pitch_range_deg'][0] * 16384 / 360)}",
              f"#define HALO_HOG_PASSENGER_PITCH_MAX {round(seat['pitch_range_deg'][1] * 16384 / 360)}",
@@ -207,7 +214,7 @@ def mechanics(baked, gen):
     bolt = trigger["projectile"]
     turret_markers = turret["model_markers"]
     seat = next(marker["model_space"] for marker in turret_markers if marker["name"] == "gunner")
-    side, height, forward = read_json(baked / "vehicles/turret_far.json")["pivot"]
+    turret_right, turret_up, turret_front = read_json(baked / "vehicles/turret_far.json")["pivot"]
     to_fixed = lambda value: round(value * SCALE * 65536)
 
     def marker_code(key, point):
@@ -215,6 +222,47 @@ def mechanics(baked, gen):
         return (f"static const int32_t {key}[3] = "
                 f"{{{to_fixed(-left)}, {to_fixed(up)}, {to_fixed(front)}}};")
 
+    code.append("static const int32_t halo_chase_points[VEHICLE_KINDS][9][3] = {")
+    for camera in receipt["vehicle_cameras"]:
+        code.append("    {")
+        for point in camera["points"]:
+            forward, left, up = point["position"]
+            code.append(f"        {{{to_fixed(-left)}, {to_fixed(up)}, {to_fixed(forward)}}},")
+        code.append("    },")
+    code.append("};")
+    code.append("static const int32_t halo_vehicle_sight_ranges[VEHICLE_KINDS] = {"
+                + ", ".join(str(to_fixed(camera["sight_range"])) for camera in receipt["vehicle_cameras"]) + "};")
+    contact = receipt["vehicle_contact"]
+    contact_mask = sum(1 << i for i, role in enumerate(contact["roles"]) if role["enabled"])
+    contact_effect = contact["damage_effects"][0]
+    code += [
+        f"#define HALO_VEHICLE_CONTACT_MASK {contact_mask}u",
+        f"#define HALO_VEHICLE_CONTACT_DAMAGE {round(contact_effect['damage'] * contact_effect['armor_multiplier'])}",
+        f"#define HALO_VEHICLE_CONTACT_SHIELD_PCT {round(100 * contact_effect['shield_multiplier'] / contact_effect['armor_multiplier'])}",
+        f"#define HALO_VEHICLE_CONTACT_BODY_SPEED {to_fixed(contact['source_body_speed_wu_per_second'] / mech.TICK_HZ)}",
+        f"#define HALO_VEHICLE_CONTACT_REL_SPEED {to_fixed(contact['source_relative_speed_wu_per_second'] / mech.TICK_HZ)}",
+        f"#define HALO_VEHICLE_EXIT_PROTECT {contact['source_disembark_protection_seconds'] * mech.TICK_HZ}",
+    ]
+    right, up, front = read_json(baked / "vehicles/rwarthog_far.json")["pivot"]
+    rocket_pivot = (front, -right, up)
+    relative = [value - origin for value, origin in zip(markers["primary trigger"], rocket_pivot, strict=True)]
+    code += [
+        marker_code("halo_rocket_hog_pivot", rocket_pivot),
+        marker_code("halo_rocket_hog_muzzle", relative),
+        f"#define HALO_HOG_ROCKET_SPEED {to_fixed(rocket['initial_velocity'] * 30 / mech.TICK_HZ)}",
+        f"#define HALO_HOG_ROCKET_LIFE {math.ceil(rocket['maximum_range'] * mech.TICK_HZ / (rocket['initial_velocity'] * 30))}",
+        f"#define HALO_HOG_ROCKET_DAMAGE {round(rocket_damage['typical_vs_flesh'])}",
+        f"#define HALO_HOG_ROCKET_EDGE {round(rocket_damage['damage_lower_bound'])}",
+        f"#define HALO_HOG_ROCKET_CORE {to_fixed(rocket_damage['radius'][0])}",
+        f"#define HALO_HOG_ROCKET_RADIUS {to_fixed(rocket_damage['radius'][1])}",
+        f"#define HALO_WARTHOG_PC_TOP {to_fixed(pc_warthog['vehicle']['maximum_forward_speed'] * 30 / mech.TICK_HZ)}",
+        f"#define HALO_WARTHOG_PC_ACCEL {to_fixed(pc_warthog['vehicle']['speed_acceleration'] * (30 / mech.TICK_HZ)**2)}",
+        f"#define HALO_WARTHOG_PC_REVERSE {to_fixed(pc_warthog['vehicle']['maximum_reverse_speed'] * 30 / mech.TICK_HZ)}",
+        f"#define HALO_WARTHOG_DECEL {to_fixed(warthog['vehicle']['speed_deceleration'] * (30 / mech.TICK_HZ)**2)}",
+        f"#define HALO_WARTHOG_GRIP {round(65536 * (1 - (1 - warthog['physics']['ground_friction'])**(30 / mech.TICK_HZ)))}",
+        f"#define HALO_WARTHOG_PC_GRIP {round(65536 * (1 - (1 - pc_warthog['physics']['ground_friction'])**(30 / mech.TICK_HZ)))}",
+        f"#define HALO_ROCKET_HOG_GRIP {round(65536 * (1 - (1 - hog['physics']['ground_friction'])**(30 / mech.TICK_HZ)))}",
+    ]
     for key, name in zip(("seat", "eye", "entry"), seat_markers, strict=True):
         code.append(marker_code(f"halo_hog_passenger_{key}", markers[name]))
     for key in rider_markers:
@@ -284,6 +332,8 @@ def mechanics(baked, gen):
         f"#define HALO_BANSHEE_FUEL_SPEED {to_fixed(fuel['initial_velocity'] * 30 / mech.TICK_HZ)}",
         f"#define HALO_BANSHEE_FUEL_CHAMBER {round(chamber * mech.TICK_HZ)}",
         f"#define HALO_BANSHEE_FUEL_DAMAGE {round(fuel['impact_damage']['typical_vs_flesh'])}",
+        f"#define HALO_BANSHEE_FUEL_EDGE {round(fuel['impact_damage']['damage_lower_bound'])}",
+        f"#define HALO_BANSHEE_FUEL_CORE {to_fixed(fuel['impact_damage']['radius'][0])}",
         f"#define HALO_BANSHEE_FUEL_RADIUS {to_fixed(fuel['impact_damage']['radius'][1])}",
         f"#define HALO_BANSHEE_FUEL_GRAVITY_Q16 {round(fuel['air_gravity_scale'] * 65536)}",
         "static const int32_t halo_banshee_muzzles[3][3] = {",
@@ -319,8 +369,8 @@ def mechanics(baked, gen):
     code += [
         f"#define HALO_TURRET_RIDER_DAMAGE {round(turret['unit']['rider_damage_fraction'] * 100)}",
         f"#define HALO_TURRET_SEAT_Y {to_fixed(seat[2])}",
-        f"#define HALO_TURRET_PIVOT_Y {to_fixed(height)}",
-        f"#define HALO_TURRET_PIVOT_FORWARD {to_fixed(forward)}",
+        f"#define HALO_TURRET_PIVOT_Y {to_fixed(turret_up)}",
+        f"#define HALO_TURRET_PIVOT_FORWARD {to_fixed(turret_front)}",
         f"#define HALO_TURRET_MIN_PITCH {round(turret['seats'][0]['pitch_range_deg'][0] * 16384 / 360)}",
         f"#define HALO_TURRET_MAX_PITCH {round(turret['seats'][0]['pitch_range_deg'][1] * 16384 / 360)}",
         f"#define HALO_TURRET_ROF {round(trigger['rounds_per_second'][0])}",
@@ -332,7 +382,7 @@ def mechanics(baked, gen):
     for marker in turret_markers:
         if marker["name"] == "primary trigger":
             x, y, z = marker["model_space"]
-            code.append(f"    {{{to_fixed(y - side)}, {to_fixed(z - height)}, {to_fixed(x - forward)}}},")
+            code.append(f"    {{{to_fixed(-y - turret_right)}, {to_fixed(z - turret_up)}, {to_fixed(x - turret_front)}}},")
     code.append("};")
     cannon = scorpion["weapons"][0]
     shell, coax = cannon["triggers"]
@@ -443,6 +493,17 @@ def bind_gba_bake(gen, baked, receipt_path):
     for name, digest in imported["asset_sha256"].items():
         if shared.get("assets-local/baked/" + name) != digest:
             raise ValueError(f"Freshly derived GBA asset changed before ROM import: {name}")
+    portal = imported.get("portal_fields", {})
+    regenerated = portal.get("regenerated", {})
+    for key in ("cache", "recipe"):
+        if regenerated and sha(Path(regenerated[key])) != regenerated[f"{key}_sha256"]:
+            raise ValueError(f"Source teleporter {key} changed before ROM import")
+    for name, digest in portal.get("assets", {}).items():
+        expected = shared.get("assets-local/traversal/" + name)
+        if regenerated and expected is None:
+            expected = sha(gen / "portal-source" / name)
+        if expected != digest:
+            raise ValueError(f"Freshly derived GBA teleporter field changed before ROM import: {name}")
     for arena in imported["arenas"]:
         source = receipt["maps"].get(arena["map"])
         if (source is None or source["source"]["sha256"] != arena["gba_source_cache_sha256"] or
@@ -464,11 +525,11 @@ def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
         raise ValueError("Experimental renderer requires an isolated Battle Creek build")
     if chiron_navigation and (not isolated or "putput" not in playable_maps):
         raise ValueError("Chiron navigation qualification requires an isolated build containing Chiron")
+    root = local_build_folder(ROOT, "runs")
     source_revision = source_hashes()
     rom_size = (16 if pack == "all-maps" else 4) * 1024 * 1024
     packed_collision = rom_size == 4 * 1024 * 1024 and any(
         key in ("deathisland", "infinity") for key in playable_maps)
-    root = OUT / "runs"
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out = Path(tempfile.mkdtemp(prefix=stamp + "-", dir=root))
@@ -622,9 +683,10 @@ def build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, worl
     maps = [key for pack in HYPERFLASH_STEMS for key in ARENA_PACKS[pack]]
     if sorted(maps) != sorted(dict(MAPS)):
         raise ValueError("HyperFlash32 packs must cover every map exactly once")
+    local_build_folder(ROOT, "runs")
+    root = local_build_folder(ROOT, "hyperflash32")
     source_revision = source_hashes()
     revision_digest = source_digest(source_revision)
-    root = OUT / "hyperflash32"
     label_source = ROOT / "assets-local/hyperflash32/packs"
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -698,11 +760,18 @@ def main():
     ap.add_argument("--world-resolution", type=int, choices=(50, 25), default=50,
                     help="Initial horizontal world resolution in percent (default: 50, adjustable in-game)")
     ap.add_argument("--isolated", action="store_true", help="Keep the existing latest build pointer")
+    ap.add_argument("--installer-result", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--chiron-navigation", action="store_true",
                     help="Verify and append Chiron bot walk links in an isolated build")
     ap.add_argument("--battle-creek-renderer", choices=("flat", "textured", "advanced", "surfaces"),
                     help="Build the Battle Creek span-walker or packed-texture experiment")
     args = ap.parse_args()
+    try:
+        local_build_folder(ROOT, "runs")
+        if args.hyperflash_set:
+            local_build_folder(ROOT, "hyperflash32")
+    except ValueError as exc:
+        ap.error(str(exc))
     gba = args.gba.resolve()
     xbox_maps = (args.xbox_maps or (args.cache.parent if args.cache else source_folder(gba, "XBOX_MAPS"))).resolve()
     pc_maps = (args.pc_maps or source_folder(gba, "PC_MAPS")).resolve()
@@ -725,7 +794,8 @@ def main():
         ap.error("--chiron-navigation requires an isolated build containing Chiron")
     xbox_keys = {key for key, _ in MAPS[:XBOX_MAP_COUNT]}
     required = [xbox_maps / "ui.map", xbox_maps / "bloodgulch.map", cache,
-                pc_maps / "ui.map", pc_maps / "bitmaps.map"]
+                pc_maps / "ui.map", pc_maps / "bitmaps.map",
+                pc_maps / "dangercanyon.map", pc_maps / "sounds.map"]
     required.extend(xbox_maps / f"{key}.map" for key in maps
                     if key in xbox_keys and key not in ("beavercreek", "bloodgulch"))
     if args.all_maps or args.hyperflash_set:
@@ -736,7 +806,9 @@ def main():
     baked = (args.baked or gba / BAKED_REL).resolve()
     if not args.derive_bake and not (baked / "weapons/tuning.json").is_file():
         ap.error(f"A matching local GBA bake is required: {baked}")
-    bake_maps = ("dangercanyon", "deathisland") if args.derive_bake else ("dangercanyon",)
+    # Every pack imports PC weapon/audio bindings and the authored mounted
+    # camera tracks, even when its playable maps are all Xbox originals.
+    bake_maps = ("dangercanyon", "deathisland")
     pc_keys = tuple(dict.fromkeys((*bake_maps, *(key for key in maps if key not in xbox_keys))))
     pc_v5_maps = args.pc_v5_maps
     if pc_v5_maps is None and args.pc_maps is None:
@@ -783,13 +855,18 @@ def main():
         if gba_bake_receipt is not None:
             print(f"Reusing private GBA bake receipt: {gba_bake_receipt}", flush=True)
     if args.hyperflash_set:
-        build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, args.world_resolution,
-                            gba_bake_receipt=gba_bake_receipt)
+        destination = build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked,
+                                           args.world_resolution, gba_bake_receipt=gba_bake_receipt)
+        kind, manifest = "set", destination / "builds.json"
     else:
-        build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, maps,
-              pack=selected_pack, isolated=args.isolated or args.all_maps or bool(args.battle_creek_renderer),
-              world_resolution=args.world_resolution, gba_bake_receipt=gba_bake_receipt,
-              battle_creek_renderer=args.battle_creek_renderer, chiron_navigation=args.chiron_navigation)
+        rom = build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, maps,
+                    pack=selected_pack, isolated=args.isolated or args.all_maps or bool(args.battle_creek_renderer),
+                    world_resolution=args.world_resolution, gba_bake_receipt=gba_bake_receipt,
+                    battle_creek_renderer=args.battle_creek_renderer, chiron_navigation=args.chiron_navigation)
+        kind, manifest = "rom", rom.parent / "manifest.json"
+    if args.installer_result:
+        result = {"kind": kind, "manifest": manifest.relative_to(OUT).as_posix()}
+        print(INSTALLER_RESULT_PREFIX + json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":

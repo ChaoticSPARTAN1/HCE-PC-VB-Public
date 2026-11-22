@@ -280,6 +280,10 @@ def _finish_receipt(workspace, caches, inputs, input_hashes, tool_hashes, naviga
     shared.update({path.relative_to(workspace).as_posix(): file_hash(path) for path in
                    (baked / "vehicles/vehicles.json", baked / "vehicles/turret_far.json",
                     baked / "vehicles/warthog_far.json", workspace / "build/gen/tuning_data.h") if path.is_file()})
+    if not navigation_only:
+        for name in ("shield.json", "shield_static.png", "shield_plasma.png"):
+            path = baked.parent / "traversal" / name
+            shared[path.relative_to(workspace).as_posix()] = file_hash(path)
     receipt.write_text(json.dumps(dict(schema="halo-vb-gba-bake-v1", baked=str(baked),
                                       navigation_only=navigation_only, gba_render_pvs=False, inputs=input_hashes,
                                       tools=tool_hashes, maps=maps, shared_assets=shared), indent=2) + "\n", encoding="utf-8")

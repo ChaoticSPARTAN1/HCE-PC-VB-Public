@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from halo_import import ARENA_PACKS, MAPS, ROOT, WEAPONS, read_json, sha
+from installer_paths import confined_path
 
 OBJECTIVE_CHECKS = {
     "ctf": ("lemur-ctf.json", "capture-the-flag"),
@@ -19,20 +20,22 @@ OBJECTIVE_CHECKS = {
 
 def verify(job, evidence, port):
     pack, key, check, manifest, digest = job
-    folder = evidence / pack / key / check
+    folder = confined_path(evidence, Path(pack) / key / check)
     folder.mkdir(parents=True, exist_ok=True)
     objective = OBJECTIVE_CHECKS.get(check)
     if objective:
-        receipt = folder / objective[0]
+        receipt_name = objective[0]
         flags = ["--smoke", f"--{check}"]
     else:
-        receipt = folder / ("lemur-roster.json" if check == "weapons" else
-                            "lemur.json" if key == "beavercreek" else f"lemur-{key}.json")
+        receipt_name = ("lemur-roster.json" if check == "weapons" else
+                        "lemur.json" if key == "beavercreek" else f"lemur-{key}.json")
         flags = [f"--{check}"]
     for attempt in range(2):
+        receipt = confined_path(folder, receipt_name)
+        log_path = confined_path(folder, f"lemur-{attempt + 1}.log")
         receipt.unlink(missing_ok=True)
         try:
-            with (folder / f"lemur-{attempt + 1}.log").open("w", encoding="utf-8") as log:
+            with log_path.open("w", encoding="utf-8") as log:
                 env = dict(os.environ, PYTHONIOENCODING="utf-8")
                 run = subprocess.run(
                     [sys.executable, "-B", "-u", str(ROOT / "tools/verify_halo.py"),
@@ -43,7 +46,7 @@ def verify(job, evidence, port):
             continue
         if run.returncode or not receipt.is_file():
             continue
-        result = read_json(receipt)
+        result = read_json(confined_path(folder, receipt_name, must_exist=True))
         if not result["passed"] or result["rom_sha256"] != digest or result["map"] != key:
             continue
         if check == "weapons":
@@ -99,6 +102,9 @@ def main():
     if single:
         manifest = single.resolve()
         build = read_json(manifest)
+        pack = build["pack"]
+        if not isinstance(pack, str) or pack not in {*ARENA_PACKS, "all-maps", "custom"}:
+            parser.error("Unsupported pack in ROM manifest")
         revisions.add(build.get("source_sha256"))
         imported = read_json(ROOT / build["import_receipt"])
         maps = tuple(row["map"] for row in imported["arenas"])
@@ -106,7 +112,6 @@ def main():
             parser.error("The emulator build must include all 19 maps")
         if not maps or len(set(maps)) != len(maps) or not set(maps) <= set(dict(MAPS)):
             parser.error("The ROM manifest must contain distinct playable maps")
-        pack = build["pack"]
         if pack in index:
             parser.error(f"The set already contains {pack}")
         jobs.extend((pack, key, mode, manifest, build["sha256"]) for key in maps for mode in modes)
@@ -116,17 +121,24 @@ def main():
     if not 1 <= args.port <= 65536 - len(jobs):
         parser.error("The verification jobs require a valid consecutive range of ports")
 
+    try:
+        result_path = confined_path(evidence, "verification.json")
+    except ValueError as exc:
+        parser.error(str(exc))
     evidence.mkdir(parents=True, exist_ok=True)
     results = {}
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         active = {pool.submit(verify, job, evidence, args.port + i): job for i, job in enumerate(jobs)}
         for future in as_completed(active):
             pack, key, check, _, digest = active[future]
-            receipt = future.result()
+            try:
+                receipt = future.result()
+            except ValueError as exc:
+                parser.error(str(exc))
             print("PASS" if receipt else "FAIL", pack, key, check, flush=True)
             results[f"{pack}/{key}/{check}"] = {"passed": bool(receipt), "receipt": receipt, "sha256": digest}
     passed = all(row["passed"] for row in results.values())
-    (evidence / "verification.json").write_text(
+    result_path.write_text(
         json.dumps({"passed": passed, "checks": results}, indent=2) + "\n", encoding="utf-8")
     return 0 if passed else 1
 

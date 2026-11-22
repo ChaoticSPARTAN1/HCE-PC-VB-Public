@@ -6,6 +6,99 @@ from pathlib import Path
 import sys
 
 
+def driver_camera(source, vehicle_path):
+    """Read the primary third-person camera track from the controlling seat."""
+    vehicle = source.tag("vehi", vehicle_path)
+    vehicle_fields = source.fields("Vehicle")
+    seat_fields = source.fields("UnitSeat")
+    seats = source.block(vehicle.address + vehicle_fields["seats"], "UnitSeat", 16)
+    seat = next(row for row in seats if source.value(row, "UnitSeat", "flags", "<I")[0] & (1 << 4))
+    track_row = source.block(seat + seat_fields["camera tracks"], "UnitCameraTrack", 2)[0]
+    track = source.dependency(track_row, "trak")
+    rows = source.block(track.address + source.fields("CameraTrack")["control points"],
+                        "CameraTrackControlPoint", 16)
+    points = []
+    for index, row in enumerate(rows):
+        xyz = source.value(row, "CameraTrackControlPoint", "position", "<3f")
+        q = source.value(row, "CameraTrackControlPoint", "orientation", "<4f")
+        pitch = round(math.atan2(q[1], q[3]) * 1024 / math.pi)
+        if abs(q[0]) > .001 or abs(q[2]) > .001 or pitch != index * 64 - 256:
+            raise ValueError(f"Unsupported authored chase camera orientation: {track.name}")
+        points.append(dict(position=xyz, orientation=q, view_pitch=pitch))
+    if len(points) != 9:
+        raise ValueError(f"Expected nine authored positions in {track.name}")
+    field_of_view, = source.value(vehicle.address, "Vehicle", "camera field of view", "<f")
+    stiffness, = source.value(vehicle.address, "Vehicle", "camera stiffness", "<f")
+    weapon_row = source.block(vehicle.address + vehicle_fields["weapons"], "UnitWeapon", 16)[0]
+    weapon = source.dependency(weapon_row, "weap")
+    aim_range, = source.value(weapon.address, "Weapon", "autoaim range", "<f")
+    if not aim_range > 0:
+        raise ValueError(f"Missing source mounted sight range: {weapon.name}")
+    return dict(cache=source.name, vehicle=vehicle_path, track=track.name, points=points,
+                source_fov_degrees=math.degrees(field_of_view), source_stiffness=stiffness,
+                seat=source.string(seat + seat_fields["marker name"]), weapon=weapon.name,
+                sight_range=aim_range)
+
+
+def mounted_sources(xbox, pc):
+    return (
+        (pc, r"vehicles\rwarthog\rwarthog"),
+        (pc, r"vehicles\c gun turret\c gun turret_mp"),
+        (xbox, r"vehicles\warthog\warthog"),
+        (xbox, r"vehicles\ghost\ghost_mp"),
+        (pc, r"vehicles\banshee\banshee_mp"),
+        (xbox, r"vehicles\scorpion\scorpion_mp"),
+    )
+
+
+def mounted_cameras(xbox, pc):
+    return [driver_camera(source, path) for source, path in mounted_sources(xbox, pc)]
+
+
+def vehicle_contact_damage(xbox, pc):
+    """Resolve the source globals vehicle collision damage and vehicle flags."""
+    details = []
+    for source in (xbox, pc):
+        globals_tag = source.tag("matg", r"globals\globals")
+        falling, = source.block(globals_tag.address + source.fields("Globals")["falling damage"],
+                                "GlobalsFallingDamage", 1)
+        effect = source.dependency(falling + source.fields("GlobalsFallingDamage")["vehicle collision damage"],
+                                   "jpt!")
+        kind = "DamageEffect"
+        lower, = source.value(effect.address, kind, "damage lower bound", "<f")
+        upper = source.value(effect.address, kind, "damage upper bound", "<2f")
+        armor, = source.value(effect.address, kind, "cyborg armor", "<f")
+        shield, = source.value(effect.address, kind, "cyborg energy shield", "<f")
+        flags, = source.value(effect.address, kind, "damage flags", "<I")
+        if lower != upper[0] or lower != upper[1] or lower <= 0 or armor <= 0 or shield <= 0 or flags:
+            raise ValueError(f"Unsupported source vehicle contact damage: {effect.name}")
+        sound = source.dependency(effect.address + source.fields(kind)["sound"], "snd!")
+        if sound:
+            raise ValueError(f"Unexpected dedicated vehicle contact sound: {effect.name}")
+        details.append(dict(cache=source.name, tag=effect.name, damage=lower,
+                            shield_multiplier=shield, armor_multiplier=armor, flags=flags))
+    if {k: v for k, v in details[0].items() if k != "cache"} != {
+            k: v for k, v in details[1].items() if k != "cache"}:
+        raise ValueError("Xbox and PC vehicle contact damage must agree")
+
+    roles = []
+    for source, path in mounted_sources(xbox, pc):
+        vehicle = source.tag("vehi", path)
+        flags, = source.value(vehicle.address, "Vehicle", "vehicle flags", "<I")
+        roles.append(dict(cache=source.name, vehicle=path, flags=flags, enabled=bool(flags & (1 << 7))))
+    for role, path in ((2, r"vehicles\warthog\mp_warthog"), (3, r"vehicles\ghost\ghost_mp"),
+                       (5, r"vehicles\scorpion\scorpion_mp")):
+        vehicle = pc.tag("vehi", path)
+        flags, = pc.value(vehicle.address, "Vehicle", "vehicle flags", "<I")
+        if roles[role]["enabled"] != bool(flags & (1 << 7)):
+            raise ValueError(f"Xbox and PC vehicle contact flags differ for {path}")
+
+    return dict(damage_effects=details, roles=roles,
+                source_body_speed_wu_per_second=2,
+                source_relative_speed_wu_per_second=1,
+                source_disembark_protection_seconds=3)
+
+
 def _record(cache, path, tuning, halo, raw):
     vehicle = cache.tag("vehi", path)
     reader = tuning.Reader(cache)

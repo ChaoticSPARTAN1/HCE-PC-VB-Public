@@ -301,19 +301,12 @@ void sim_damage(int victim, int attacker, int amount, int shield_pct)
     damage_actor(victim, attacker, amount, shield_pct, 256);
 }
 
-static void sim_splash(fx x, fx y, fx z, fx radius, int damage, int attacker, int effect_kind)
+static void sim_splash_falloff(fx x, fx y, fx z, fx radius, int damage, int attacker, int effect_kind,
+                               fx core, int edge)
 {
     fx at[3] = { x, y, z };
-    fx core = 0;
-    int edge = 0;
     int i;
 
-#ifdef HALO_IMPORT
-    if (effect_kind == HALO_TANK_BLAST_FX) {
-        core = HALO_SCORPION_SHELL_CORE;
-        edge = HALO_SCORPION_SHELL_EDGE;
-    }
-#endif
     sim_effect(x, y, z, effect_kind);
     game.sfx_flags |= SFX_BOOM;
     for (i = 0; i < MAX_ACTORS; i++) {
@@ -342,6 +335,11 @@ static void sim_splash(fx x, fx y, fx z, fx radius, int damage, int attacker, in
             vehicle_damage(i, damage / 2, attacker);
         }
     }
+}
+
+static void sim_splash(fx x, fx y, fx z, fx radius, int damage, int attacker, int effect_kind)
+{
+    sim_splash_falloff(x, y, z, radius, damage, attacker, effect_kind, 0, 0);
 }
 
 /* Nearest enemy along a ray, out to a limit. Returns the actor or -1. */
@@ -503,7 +501,7 @@ void sim_launch(int owner, int kind, const fx from[3], const fx dir[3], fx speed
     p->y = from[1];
     p->z = from[2];
     p->attached = -1;
-    if (owner == link_player()) game.player_projectile = (uint8_t)kind;
+    if (owner == link_player()) game.player_projectile = kind == PROJ_HOG_ROCKET ? PROJ_ROCKET : (uint8_t)kind;
 #else
     p->x = from[0] + FX_MUL(dir[0], 1 << 15);
     p->y = from[1] + FX_MUL(dir[1], 1 << 15);
@@ -1508,6 +1506,7 @@ void sim_spawn(int index)
     a->nav_from = a->nav_to = a->nav_next = -1;
     a->teleport_lock = a->teleport_flash = a->teleport_blocked = a->telefrag = 0;
     a->ladder = 0;
+    a->vehicle_exit_protect = 0;
     memset(a->damage_from, 0, sizeof(a->damage_from));
 #endif
     a->stuck = 0;
@@ -1518,19 +1517,33 @@ static void proj_explode(projectile *p)
     int effect_kind = 1;
 #ifdef HALO_IMPORT
     int cue;
+    fx core = 0;
+    int edge = 0;
 
     switch (p->kind) {
     case PROJ_FRAG: effect_kind = HALO_FRAG_FX; cue = HALO_WAVE_EXPLODE_FRAG; break;
     case PROJ_MINE: effect_kind = HALO_PLASMA_FX; cue = HALO_WAVE_EXPLODE_PLASMA; break;
     case PROJ_ROCKET: effect_kind = HALO_ROCKET_FX; cue = HALO_WAVE_EXPLODE_ROCKET; break;
-    case PROJ_BOMB:
-    case PROJ_BANSHEE_FUEL: effect_kind = HALO_FUEL_FX; cue = HALO_WAVE_EXPLODE_FUEL_ROD; break;
-    case PROJ_TANK_SHELL: effect_kind = HALO_TANK_BLAST_FX; cue = HALO_WAVE_TANK_SHELL_IMPACT; break;
+    case PROJ_HOG_ROCKET:
+        effect_kind = HALO_ROCKET_FX; cue = HALO_WAVE_EXPLODE_ROCKET;
+        core = HALO_HOG_ROCKET_CORE; edge = HALO_HOG_ROCKET_EDGE;
+        break;
+    case PROJ_BOMB: effect_kind = HALO_FUEL_FX; cue = HALO_WAVE_EXPLODE_FUEL_ROD; break;
+    case PROJ_BANSHEE_FUEL:
+        effect_kind = HALO_FUEL_FX; cue = HALO_WAVE_EXPLODE_FUEL_ROD;
+        core = HALO_BANSHEE_FUEL_CORE; edge = HALO_BANSHEE_FUEL_EDGE;
+        break;
+    case PROJ_TANK_SHELL:
+        effect_kind = HALO_TANK_BLAST_FX; cue = HALO_WAVE_TANK_SHELL_IMPACT;
+        core = HALO_SCORPION_SHELL_CORE; edge = HALO_SCORPION_SHELL_EDGE;
+        break;
     default: cue = -1; break;
     }
     if (cue >= 0) halo_world_sound((unsigned)cue, p->x, p->y, p->z, HALO_WORLD_BLAST);
-#endif
+    sim_splash_falloff(p->x, p->y, p->z, p->splash, p->damage, p->owner, effect_kind, core, edge);
+#else
     sim_splash(p->x, p->y, p->z, p->splash, p->damage, p->owner, effect_kind);
+#endif
     p->kind = PROJ_NONE;
 }
 
@@ -1675,6 +1688,7 @@ static void projectile_hit(projectile *p, int victim)
                      a->shield > 0 ? HALO_SOUND_SHIELD : HALO_SOUND_ARMOR);
     switch (p->kind) {
     case PROJ_ROCKET:
+    case PROJ_HOG_ROCKET:
     case PROJ_BOMB:
     case PROJ_BANSHEE_FUEL:
     case PROJ_TANK_SHELL:
@@ -1783,7 +1797,7 @@ static void proj_tick(void)
             continue;
         }
         if (p->armed && p->kind != PROJ_FRAG) continue;
-        if (p->kind == PROJ_ROCKET && !(p->life & 3))
+        if ((p->kind == PROJ_ROCKET || p->kind == PROJ_HOG_ROCKET) && !(p->life & 3))
             sim_effect(p->x, p->y, p->z, HALO_SMOKE_FX);
         if (p->kind == PROJ_SWARM || p->kind == PROJ_OVERCHARGE) steer_swarm(p);
         if (p->kind == PROJ_FRAG || p->kind == PROJ_MINE) p->vy -= GRAVITY;
@@ -1818,6 +1832,7 @@ static void proj_tick(void)
             projectile_sound(p, material_type, material);
             switch (p->kind) {
             case PROJ_ROCKET:
+            case PROJ_HOG_ROCKET:
             case PROJ_BOMB:
             case PROJ_BANSHEE_FUEL:
             case PROJ_TANK_SHELL:
@@ -2536,6 +2551,9 @@ void sim_tick(const actor_cmd *cmds)
             continue;
         }
         if (a->spawn_guard) a->spawn_guard--;
+#ifdef HALO_IMPORT
+        if (a->vehicle_exit_protect) --a->vehicle_exit_protect;
+#endif
 #ifdef HALO_IMPORT
         tick_camo(a);
 #endif

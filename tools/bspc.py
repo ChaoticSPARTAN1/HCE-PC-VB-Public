@@ -2,6 +2,7 @@
 """Compile an OBJ mesh into a vbe BSP level. Works with any OBJ; faces must be
 convex and wound counter-clockwise when seen from the front."""
 import argparse
+from bisect import bisect_left, bisect_right
 import math
 import random
 import struct
@@ -121,8 +122,34 @@ def choose(polys, rng, sample, weight):
     return best
 
 
-def build(polys, rng, nodes, sample, weight):
-    n, d = choose(polys, rng, sample, weight)
+def vertical_split(polys):
+    """Find a balanced vertical partition along a source polygon boundary."""
+    best = None
+    count = len(polys)
+    for axis in (0, 2):
+        lows = sorted(min(vertex[axis] for vertex in poly["v"]) for poly in polys)
+        highs = sorted(max(vertex[axis] for vertex in poly["v"]) for poly in polys)
+        for coord in sorted(set(lows + highs)):
+            # The serialized V810 plane and the compiler use the same cut.
+            cut = to_fx(coord) / 65536.0
+            front = count - bisect_left(lows, cut - EPS)
+            back = bisect_right(highs, cut + EPS)
+            if min(front, back) * 4 < count:
+                continue
+            crossings = max(0, count - front - back)
+            rank = (12 * crossings + abs(front - back), crossings, axis, cut)
+            if best is None or rank < best:
+                best = rank
+    if best is None:
+        return None
+    _, _, axis, cut = best
+    normal = (1.0, 0.0, 0.0) if axis == 0 else (0.0, 0.0, 1.0)
+    return normal, cut
+
+
+def build(polys, rng, nodes, sample, weight, vertical_threshold=0):
+    plane = vertical_split(polys) if vertical_threshold and len(polys) >= vertical_threshold else None
+    n, d = plane if plane is not None else choose(polys, rng, sample, weight)
     on_front, on_back, front, back = [], [], [], []
     for p in polys:
         kind = classify(p, n, d)
@@ -141,8 +168,8 @@ def build(polys, rng, nodes, sample, weight):
     index = len(nodes)
     node = {"n": n, "d": d, "on_front": on_front, "on_back": on_back}
     nodes.append(node)
-    node["front"] = build(front, rng, nodes, sample, weight) if front else -1
-    node["back"] = build(back, rng, nodes, sample, weight) if back else -1
+    node["front"] = build(front, rng, nodes, sample, weight, vertical_threshold) if front else -1
+    node["back"] = build(back, rng, nodes, sample, weight, vertical_threshold) if back else -1
     return index
 
 
@@ -263,7 +290,7 @@ def compact_nodes(blob, *, packed_bounds=False):
     return packed
 
 
-def compile_faces(faces, path, seed=1, sample=24, weight=6):
+def compile_faces(faces, path, seed=1, sample=24, weight=6, *, vertical_threshold=0):
     """Compile (points, shade[, style]) faces and report the output counts."""
     sys.setrecursionlimit(20000)
     polys = []
@@ -272,7 +299,7 @@ def compile_faces(faces, path, seed=1, sample=24, weight=6):
         if normal is not None:
             polys.append({"v": pts, "n": normal, "shade": shade, "style": style[0] if style else 0})
     nodes = []
-    root = build(polys, random.Random(seed), nodes, sample, weight)
+    root = build(polys, random.Random(seed), nodes, sample, weight, vertical_threshold)
     return emit(nodes, root, path) + (len(nodes),)
 
 

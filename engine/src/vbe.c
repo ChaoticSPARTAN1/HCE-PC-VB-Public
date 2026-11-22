@@ -1728,11 +1728,35 @@ static void sprite_run(int32_t c, int32_t ya, int32_t yb, const uint8_t *src,
     }
 }
 
+static void sprite_glow_run(int32_t c, int32_t ya, int32_t yb)
+{
+    column_spans *sp = &spans[c];
+    uint32_t *col = fb + ((uint32_t)c << world_shift) * VBE_FB_STRIDE;
+
+    /* Preserve room for the rest of the scene when the energy mask is dense. */
+    if (sp->n >= VBE_SPANS - 2) {
+        unsigned i;
+
+        for (i = 0; i < sp->n; ++i) {
+            uint16_t range = sp->rows[i];
+
+            if (ya > (range & 255) && yb < (range >> 8)) return;
+        }
+    }
+    fill_column(sp, col, ya, yb, 0xFFFFFFFFu, 0
+#ifdef VBE_SURFACE_TEXTURES
+                , 0
+#endif
+                );
+}
+
 static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprite,
                                  const billboard_projection *p, int32_t sx, int32_t clip_after)
 {
     int32_t base = p->base, wpx = p->width, hpx = p->height;
     int32_t c0, c1, c, ustep, vstep, u, left;
+    unsigned mask = b->column_mask & 15u;
+    int glow = b->column_mask & VBE_BILLBOARD_GLOW;
 
     c0 = (sx - (wpx >> 1)) >> world_shift;
     left = c0;
@@ -1757,7 +1781,7 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
         if (spans[c].n == 0) {
             continue;
         }
-        if (b->column_mask && !(b->column_mask & (1u << ((c - left) & 3)))) continue;
+        if (mask && !(mask & (1u << ((c - left) & 3)))) continue;
         if (src >= sprite->w) {
             src = sprite->w - 1;
         }
@@ -1785,11 +1809,13 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
                 if (ya < 0) ya = 0;
                 if (yb > clip_after) yb = clip_after;
                 if (ya < yb) {
-                    sprite_run(c, ya, yb, run + 2, vstep, b->remap,
-                               (skip * vstep) >> 8, sprite->packed);
+                    if (glow) sprite_glow_run(c, ya, yb);
+                    else sprite_run(c, ya, yb, run + 2, vstep, b->remap,
+                                    (skip * vstep) >> 8, sprite->packed);
                 }
             } else {
-                sprite_run(c, ya, yb, run + 2, vstep, b->remap, 0, sprite->packed);
+                if (glow) sprite_glow_run(c, ya, yb);
+                else sprite_run(c, ya, yb, run + 2, vstep, b->remap, 0, sprite->packed);
             }
             run += 2 + (sprite->packed ? (len + 3) >> 2 : len);
             if (spans[c].n == 0) {
@@ -2046,9 +2072,10 @@ static void render_eye(uint32_t *target, fx dx, int index)
     }
     open_columns = world_cols;
     set_view_planes();
-    /* At zero pitch, per-polygon outcodes and coverage still reject geometry
-     * beyond the top and bottom. Skip those two subtree plane tests. */
-    walk(lvl->root, level_camera ? FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
+    /* At shallow pitch, polygon outcodes and coverage retain vertical
+     * rejection while skipping the less useful vertical subtree tests. */
+    walk(lvl->root, (fwd_v[1] >= -FX_ONE / 6 && fwd_v[1] <= FX_ONE / 6) ?
+         FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
 }
 
 static void render_background(void)
@@ -2068,7 +2095,8 @@ static void render_background(void)
     /* Use a different cache key space for the background's vertex IDs. */
     frame_tag ^= 0x80000000u;
     set_view_planes();
-    walk(lvl->root, level_camera ? FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
+    walk(lvl->root, (fwd_v[1] >= -FX_ONE / 6 && fwd_v[1] <= FX_ONE / 6) ?
+         FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
     frame_tag ^= 0x80000000u;
     cam_x = x;
     cam_y = y;

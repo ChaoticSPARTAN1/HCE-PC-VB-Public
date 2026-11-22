@@ -1,15 +1,19 @@
-"""Capture read-only local lane sources and inventories for a future GBA port."""
+"""Capture read-only local lane sources and inventories for a future GBA port.
+
+Set HCE_GBA_SNES_PROJECT and HCE_GBA_SMG_PROJECT to the local project directories.
+"""
 import ast
 import hashlib
 import json
+import os
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "private" / "prep-2026-10-28"
-SNES = Path(r"C:\Users\Kevin Boggs\Desktop\ClaudeProjects\HaloSNES-SuperFX")
-SMG = Path(r"H:\ClaudeProjects\SM Galaxy GBA")
+SNES = Path(os.environ.get("HCE_GBA_SNES_PROJECT") or ROOT / "assets-local/inputs/snes-project")
+SMG = Path(os.environ.get("HCE_GBA_SMG_PROJECT") or ROOT / "assets-local/inputs/gba-project")
 
 
 def sha(data):

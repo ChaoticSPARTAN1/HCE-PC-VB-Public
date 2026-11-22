@@ -13,6 +13,11 @@ static const char rom_info[32] __attribute__((section(".rominfo"), used)) =
 enum { MODE_MENU, MODE_MATCH, MODE_PAUSE, MODE_OVER };
 enum { CLOCK_HZ = 10000, TICK_INTERVAL = CLOCK_HZ / TICK_HZ, MAX_TICK_DEBT = CLOCK_HZ };
 
+#ifdef HALO_IMPORT
+/* Under the 16-bit input-clock half range; at most 62 fixed ticks. */
+enum { LOCAL_CATCHUP_LIMIT = 5 * CLOCK_HZ / 2, LOCAL_CLOCK_STALL = 3 * CLOCK_HZ };
+#endif
+
 static uint8_t mode;
 static uint8_t wheel_open, wheel_choice, select_held, wheel_moved, wheel_swallow;
 #ifndef HALO_IMPORT
@@ -167,6 +172,32 @@ void input_command(uint32_t pad, actor_cmd *cmd)
     cmd->buttons = buttons;
     held_buttons = buttons;
 }
+
+#ifdef HALO_IMPORT
+/* An unknown/discarded prefix must not synthesize a press or a charged release.
+ * Existing committed reloads, cooldowns, projectiles and throws remain intact. */
+static void local_input_rebase(uint32_t pad, unsigned history_flags)
+{
+    actor *me = &game.actors[0];
+    uint16_t buttons = 0;
+
+    pad_last = pad;
+    if (history_flags & 2u) {
+        wheel_reset();
+        wheel_swallow = (pad & PAD_SELECT) != 0;
+    }
+    if (pad & PAD_R) buttons |= CMD_FIRE;
+    if (pad & PAD_L) buttons |= CMD_GRENADE;
+    if ((pad & (PAD_A | PAD_B)) == (PAD_A | PAD_B)) buttons |= CMD_MELEE;
+    else {
+        if (pad & PAD_A) buttons |= CMD_JUMP;
+        if (pad & PAD_B && !(pad & PAD_SELECT)) buttons |= CMD_RELOAD;
+    }
+    if (crouch_on) buttons |= CMD_CROUCH;
+    me->last_buttons = held_buttons = buttons;
+    if (history_flags & 1u) me->charge = me->charge_release = 0;
+}
+#endif
 
 static void draw_match(void)
 {
@@ -327,6 +358,7 @@ static void start_match(const match_setup *setup, uint32_t pad)
     sim_start(setup);
 #ifdef HALO_IMPORT
     hud_tracker_reset();
+    view_clear_actor_shots();
 #endif
     mode = MODE_MATCH;
     pad_last = pad;
@@ -447,6 +479,9 @@ static void linked_results(unsigned action, uint32_t pad, uint32_t now)
 void game_frame(void)
 {
     uint32_t start = plat_ticks();
+#ifdef HALO_IMPORT
+    plat_pad_history_mode(!link_active());
+#endif
     plat_pad_buffer_enable(mode == MODE_MATCH);
     uint32_t pad = plat_pad();
     uint32_t now = start;
@@ -544,11 +579,37 @@ void game_frame(void)
         pad_last = pad;
     }
 #endif
-    /* Catch up after a slow render. Bound the backlog after a long stall so
-     * old input cannot drive more than one second of simulation at once. */
-    tick_debt += (now - last_tick_time) & 0xFFFFu;
+    /* Preserve ordinary local render debt without an unbounded catch-up loop.
+     * Link retains its original one-second budget and controller replay. */
+    uint32_t elapsed = (now - last_tick_time) & 0xFFFFu;
+    uint32_t limit = MAX_TICK_DEBT;
+#ifdef HALO_IMPORT
+    int local = mode == MODE_MATCH && !link_active();
+    int unknown_history = 0;
+
+    if (local && elapsed <= LOCAL_CLOCK_STALL) limit = LOCAL_CATCHUP_LIMIT;
+#endif
+    tick_debt += elapsed;
     last_tick_time = now;
-    if (tick_debt > MAX_TICK_DEBT) tick_debt = MAX_TICK_DEBT;
+#ifdef HALO_IMPORT
+    if (local && (elapsed > LOCAL_CLOCK_STALL || plat_pad_history_lost())) {
+        /* Missing transitions cannot safely be replayed as a retroactive hold.
+         * Advance timers with neutral commands, then adopt current held input. */
+        pad = plat_pad_resync();
+        unknown_history = 1;
+        local_input_rebase(0, 3);
+    }
+#endif
+    if (tick_debt > limit) {
+        tick_debt = limit;
+#ifdef HALO_IMPORT
+        if (local && !unknown_history) {
+            uint32_t baseline = plat_pad_trim(now, tick_debt);
+
+            local_input_rebase(baseline & 0xffffu, baseline >> 16);
+        }
+#endif
+    }
     while (tick_debt >= TICK_INTERVAL) {
         tick_debt -= TICK_INTERVAL;
         for (i = 0; i < MAX_ACTORS; i++) cmds[i] = (actor_cmd){0};
@@ -584,6 +645,14 @@ void game_frame(void)
              * to earlier ticks, where a single tap could become a hold. */
             uint32_t fallback = tick_debt >= TICK_INTERVAL ? held_pad : pad;
 
+#ifdef HALO_IMPORT
+            if (unknown_history) {
+                if (tick_debt < TICK_INTERVAL) {
+                    local_input_rebase(pad, 3);
+                    input_command(pad, &cmds[0]);
+                } else input_command(0, &cmds[0]);
+            } else
+#endif
             input_command(plat_pad_tick(now - tick_debt, fallback), &cmds[0]);
             if (mode == MODE_PAUSE) {
                 tick_debt = 0;
@@ -596,6 +665,7 @@ void game_frame(void)
 #endif
             sim_tick(cmds);
 #ifdef HALO_IMPORT
+            view_capture_actor_shots();
             hud_tracker_tick(link_player());
             halo_engine_update(!game.over);
 #endif

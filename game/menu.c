@@ -102,8 +102,10 @@ static int match_selects_respawn(void)
 static const char *match_vehicle_selection(void)
 {
     static const char *const selections[] = { "OFF", "ALL ALLOWED", "SOURCE DEFAULT" };
-    return world_has_edition_vehicles(arena_choice, rule, source_rules) ?
-        selections[use_vehicles] : "UNAVAILABLE";
+    if (!world_has_edition_vehicles(arena_choice, rule, source_rules)) return "UNAVAILABLE";
+    if (use_vehicles == VEHICLES_SOURCE_DEFAULT && !match_selects_respawn())
+        return "SOURCE DEFAULT (NONE)";
+    return selections[use_vehicles];
 }
 
 static int match_row_kind(int row)
@@ -1300,7 +1302,8 @@ static void draw_page(uint32_t *fb)
                                         "VEHICLE RESPAWN (SEC)", vehicle_respawn ? 0 : "OFF",
                                         vehicle_respawn_seconds[vehicle_respawn]);
         row(fb, page_rows() - 1, host_setup ? "LINK LOBBY" : "START", 0, -1);
-        menu_text(fb, 60, 204, host_setup ? "START LINK LOBBY    B BACK" : "START PLAY    B BACK", 2);
+        menu_text(fb, 60, 204, host_setup ? "LEFT/RIGHT CHANGE   START LINK   B BACK" :
+                  "LEFT/RIGHT CHANGE   START PLAY   B BACK", 2);
 #else
         row(fb, 7, "SANDBOX", sandbox ? "ON" : "OFF", -1);
         row(fb, 8, "START", 0, -1);

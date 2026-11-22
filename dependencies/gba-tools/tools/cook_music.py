@@ -6,6 +6,7 @@ from one of two sources (HCE_GBA_MUSIC_SOURCE, or --source):
   cache  decoded directly from ui.map (tools/bake/audio/xbox_sound.py), folded
          to mono, low-passed and resampled here (what the installer uses)
   auto   snes when its files exist, else cache (default)
+Set HCE_GBA_SNES_MENU_MUSIC to a local directory containing SNES inputs.
 Output is signed 8-bit at 13379 Hz, which is exactly 224 samples per GBA frame.
 Retail-derived; stays in build/ (ignored).
 """
@@ -20,7 +21,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-SRC = Path(r'C:\Users\Kevin Boggs\Desktop\ClaudeProjects\HaloSNES-SuperFX\private\agent-audio\menu-assets')
+SRC = Path(os.environ.get('HCE_GBA_SNES_MENU_MUSIC') or ROOT / 'assets-local/inputs/snes-menu-music')
 OUT = ROOT / 'build' / 'gen'
 PIECES = ['music-in-0', 'music-loop-0', 'music-loop-1', 'music-loop-2']
 IN_RATE = 16000

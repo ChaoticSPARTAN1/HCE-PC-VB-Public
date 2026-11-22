@@ -2,12 +2,14 @@
 
 Reads the SNES lane's private Battle Creek intermediates read-only and writes
 fixed-point tables to build/gen/world_data.c (ignored; retail-derived).
+Set HCE_GBA_SNES_INTERMEDIATES to the source directory for standalone use.
 
 Basis: x right, y up, z forward (the SNES intermediate basis). Positions are
 Q8 (256 = one Halo unit), normals Q12.
 """
 import json
 import math
+import os
 import struct
 import sys
 from pathlib import Path
@@ -16,7 +18,7 @@ from PIL import Image
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-SNES = Path(r'C:\Users\Kevin Boggs\Desktop\ClaudeProjects\HaloSNES-SuperFX\private')
+SNES = Path(os.environ.get('HCE_GBA_SNES_INTERMEDIATES') or ROOT / 'assets-local/inputs/snes')
 SRC = SNES / 'beavercreek'
 PICKUPS = SNES / 'claude-features-v25' / 'pickups-v25-data' / 'data.json'
 OUT = ROOT / 'build' / 'gen'
