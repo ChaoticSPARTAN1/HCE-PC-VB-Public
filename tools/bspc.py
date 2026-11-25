@@ -129,7 +129,11 @@ def vertical_split(polys):
     for axis in (0, 2):
         lows = sorted(min(vertex[axis] for vertex in poly["v"]) for poly in polys)
         highs = sorted(max(vertex[axis] for vertex in poly["v"]) for poly in polys)
-        for coord in sorted(set(lows + highs)):
+        coords = sorted(set(lows + highs))
+        if len(coords) > 256:
+            step = (len(coords) - 1) / 255.0
+            coords = [coords[int(round(i * step))] for i in range(256)]
+        for coord in coords:
             # The serialized V810 plane and the compiler use the same cut.
             cut = to_fx(coord) / 65536.0
             front = count - bisect_left(lows, cut - EPS)

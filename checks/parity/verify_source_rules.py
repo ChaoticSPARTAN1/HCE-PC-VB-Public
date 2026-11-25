@@ -32,7 +32,7 @@ def rom_scenarios(rom, elf, receipt):
     for index, arena in enumerate(receipt["arenas"]):
         relative, = struct.unpack_from("<I", data, pack_offset + 8 + index * 4)
         base = pack_offset + relative
-        h = struct.unpack_from("<31I", data, base + 28)
+        h = struct.unpack_from("<33I", data, base + 28)
         edition = h[29]
         offset = h[30]
         tables[arena["map"]] = dict(default=edition, has_alternate=bool(offset),

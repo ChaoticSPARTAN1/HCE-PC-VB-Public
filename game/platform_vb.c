@@ -63,6 +63,7 @@ volatile uint32_t halo_effect_samples, halo_effect_signal;
 volatile uint16_t halo_effect_completed_signal[128];
 static const uint8_t *volatile effect_pcm;
 static volatile unsigned effect_size, effect_wave;
+static volatile uint8_t effect_loop;
 volatile uint32_t halo_feedback_samples, halo_feedback_signal;
 static const uint8_t *volatile feedback_pcm;
 static volatile unsigned feedback_size;
@@ -79,6 +80,27 @@ static unsigned engine_cursor;
 static uint32_t clock_bias;
 static int sample_timer;
 static volatile int music_active;
+static volatile uint8_t audio_active_mask;
+
+#define AUDIO_BIT_MUSIC    0x01u
+#define AUDIO_BIT_FEEDBACK 0x02u
+#define AUDIO_BIT_EFFECT   0x04u
+#define AUDIO_BIT_FLAME    0x08u
+#define AUDIO_BIT_ENGINE   0x10u
+#define AUDIO_BIT_WORLD    0x20u
+
+static inline uint32_t audio_irq_save(void)
+{
+    uint32_t psw;
+
+    __asm__ volatile("stsr psw, %0\n\tsei" : "=r"(psw) :: "memory");
+    return psw;
+}
+
+static inline void audio_irq_restore(uint32_t psw)
+{
+    __asm__ volatile("ldsr %0, psw" :: "r"(psw) : "cc", "memory");
+}
 #endif
 
 /* The ROM links without a C library. */
@@ -297,6 +319,19 @@ uint32_t plat_pad_trim(uint32_t now, uint32_t keep)
     return pad_replayed | flags;
 }
 
+#ifdef HALO_COOPERATIVE_RENDER
+/* The paused menu needs each edge, even when it is older than a match tick. */
+int plat_pad_next(uint32_t *pad)
+{
+    uint16_t read = pad_read;
+
+    if (!pad_latch_on || read == pad_write) return 0;
+    *pad = pad_replayed = pad_queue[read & (PAD_QUEUE_SIZE - 1)].keys;
+    pad_read = read + 1;
+    return 1;
+}
+#endif
+
 uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback)
 {
     uint16_t read;
@@ -367,17 +402,21 @@ static unsigned pcm_gain(unsigned level, unsigned gain)
 
 __attribute__((interrupt_handler)) void plat_music_interrupt(void)
 {
+    uint8_t active;
+
     hw[HW_TCR] = 0;
     hw[HW_TCR] = 4; /* Disable the timer and IRQ while clearing the zero flag. */
     hw[HW_TCR] = 9;
     ++clock_samples;
-    if (music_active) {
+    active = audio_active_mask;
+    if (!active) return;
+    if (active & AUDIO_BIT_MUSIC) {
         unsigned index = halo_music_position;
         vsu[0x444] = pcm_level(halo_menu_pcm, index) * 0x11;
         ++halo_music_samples;
         ++index;
         halo_music_position = index == HALO_MUSIC_END ? HALO_MUSIC_LOOP : index;
-    } else if (feedback_size) {
+    } else if (active & AUDIO_BIT_FEEDBACK) {
         unsigned index = halo_feedback_samples;
         unsigned level = pcm_level(feedback_pcm, index);
 
@@ -386,24 +425,33 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
         halo_feedback_samples = ++index;
         if (index == feedback_size) {
             feedback_size = 0;
+            audio_active_mask &= (uint8_t)~AUDIO_BIT_FEEDBACK;
             vsu[0x444] = 0x88;
         }
     }
-    if (effect_size) {
+    if (active & AUDIO_BIT_EFFECT) {
         unsigned index = halo_effect_samples;
         unsigned level = pcm_level(effect_pcm, index);
 
         vsu[0x404] = level * 0x11;
         if (level != 8) ++halo_effect_signal;
-        halo_effect_samples = ++index;
+        ++index;
         if (index == effect_size) {
-            halo_effect_completed_signal[effect_wave] =
-                halo_effect_signal > UINT16_MAX ? UINT16_MAX : (uint16_t)halo_effect_signal;
-            effect_size = 0;
-            vsu[0x404] = 0x88;
+            if (effect_loop) {
+                halo_effect_samples = 0;
+            } else {
+                halo_effect_samples = index;
+                halo_effect_completed_signal[effect_wave] =
+                    halo_effect_signal > UINT16_MAX ? UINT16_MAX : (uint16_t)halo_effect_signal;
+                effect_size = 0;
+                audio_active_mask &= (uint8_t)~AUDIO_BIT_EFFECT;
+                vsu[0x404] = 0x88;
+            }
+        } else {
+            halo_effect_samples = index;
         }
     }
-    if (flame_size) {
+    if (active & AUDIO_BIT_FLAME) {
         if (flame_delay) {
             --flame_delay;
         } else {
@@ -417,20 +465,21 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
             halo_flame_samples = index + 1 == flame_size ? 0 : index + 1;
         }
     }
-    if (engine_limit) {
+    if (active & AUDIO_BIT_ENGINE) {
         unsigned cursor = engine_cursor;
 
         vsu[0x4c4] = pcm_level(engine_pcm, cursor >> 8) * 0x11;
         cursor += engine_pitch;
         engine_cursor = cursor >= engine_limit ? cursor - engine_limit : cursor;
     }
-    if (world_size) {
+    if (active & AUDIO_BIT_WORLD) {
         unsigned index = world_cursor;
 
         vsu[0x504] = world_levels[pcm_level(world_pcm, index)];
         world_cursor = ++index;
         if (index == world_size) {
             world_size = 0;
+            audio_active_mask &= (uint8_t)~AUDIO_BIT_WORLD;
             vsu[0x504] = 0x88;
         }
     }
@@ -461,57 +510,126 @@ static void set_sample_timer(int on)
 
 void plat_music_timer(int on)
 {
+    uint32_t psw;
+
     if (on == music_active) return;
     if (on) {
-        feedback_size = 0;
         plat_flame_loop(0, 0, 0);
+        psw = audio_irq_save();
+        feedback_size = 0;
         halo_music_position = halo_music_samples = 0;
         music_active = 1;
+        audio_active_mask = (uint8_t)((audio_active_mask & ~AUDIO_BIT_FEEDBACK) | AUDIO_BIT_MUSIC);
+        audio_irq_restore(psw);
         set_sample_timer(1);
     } else {
+        psw = audio_irq_save();
         music_active = 0;
-        if (!effect_size && !feedback_size && !flame_size && !engine_limit && !world_size)
+        audio_active_mask &= (uint8_t)~AUDIO_BIT_MUSIC;
+        audio_irq_restore(psw);
+        if (!audio_active_mask)
             set_sample_timer(0);
     }
 }
 
 void plat_audio_play(const uint8_t *pcm, unsigned count, unsigned wave)
 {
+    uint32_t psw = audio_irq_save();
+
     effect_size = 0;
+    effect_loop = 0;
     effect_wave = wave;
     halo_effect_completed_signal[wave] = 0;
     effect_pcm = pcm;
     halo_effect_samples = halo_effect_signal = 0;
     vsu[0x404] = 0x88;
     effect_size = count;
-    set_sample_timer(1);
+    if (count)
+        audio_active_mask |= AUDIO_BIT_EFFECT;
+    else
+        audio_active_mask &= (uint8_t)~AUDIO_BIT_EFFECT;
+    audio_irq_restore(psw);
+    if (count) set_sample_timer(1);
+    else if (!audio_active_mask) set_sample_timer(0);
+}
+
+void plat_audio_loop(const uint8_t *pcm, unsigned count, unsigned wave)
+{
+    uint32_t psw = audio_irq_save();
+
+    effect_size = 0;
+    effect_loop = 0;
+    vsu[0x404] = 0x88;
+    if (pcm && count) {
+        effect_wave = wave;
+        effect_pcm = pcm;
+        halo_effect_samples = halo_effect_signal = 0;
+        effect_loop = 1;
+        effect_size = count;
+        audio_active_mask |= AUDIO_BIT_EFFECT;
+    } else {
+        audio_active_mask &= (uint8_t)~AUDIO_BIT_EFFECT;
+    }
+    audio_irq_restore(psw);
+    if (pcm && count) set_sample_timer(1);
+    else if (!audio_active_mask) set_sample_timer(0);
+}
+
+void plat_audio_stop_wave(unsigned wave)
+{
+    uint32_t psw = audio_irq_save();
+
+    if (effect_size && effect_wave == wave) {
+        effect_size = 0;
+        effect_loop = 0;
+        audio_active_mask &= (uint8_t)~AUDIO_BIT_EFFECT;
+        vsu[0x404] = 0x88;
+    }
+    audio_irq_restore(psw);
+    if (!audio_active_mask) set_sample_timer(0);
 }
 
 void plat_feedback_play(const uint8_t *pcm, unsigned count)
 {
+    uint32_t psw;
+
     if (music_active) return;
+    psw = audio_irq_save();
     feedback_size = 0;
+    audio_active_mask &= (uint8_t)~AUDIO_BIT_FEEDBACK;
     vsu[0x444] = 0x88;
     if (!count) {
-        if (!effect_size && !flame_size && !engine_limit && !world_size) set_sample_timer(0);
+        audio_irq_restore(psw);
+        if (!audio_active_mask) set_sample_timer(0);
         return;
     }
     feedback_pcm = pcm;
     halo_feedback_samples = halo_feedback_signal = 0;
     feedback_size = count;
+    audio_active_mask |= AUDIO_BIT_FEEDBACK;
+    audio_irq_restore(psw);
     set_sample_timer(1);
 }
 
 void plat_world_play(const uint8_t *pcm, unsigned count, unsigned gain)
 {
+    uint32_t psw = audio_irq_save();
+
     world_size = 0;
+    audio_active_mask &= (uint8_t)~AUDIO_BIT_WORLD;
     vsu[0x504] = 0x88;
-    if (!count) return;
+    if (!count) {
+        audio_irq_restore(psw);
+        if (!audio_active_mask) set_sample_timer(0);
+        return;
+    }
     for (unsigned i = 0; i < sizeof world_levels; ++i)
         world_levels[i] = pcm_gain(i, gain) * 0x11;
     world_pcm = pcm;
     world_cursor = 0;
     world_size = count;
+    audio_active_mask |= AUDIO_BIT_WORLD;
+    audio_irq_restore(psw);
     set_sample_timer(1);
 }
 
@@ -522,15 +640,21 @@ unsigned plat_world_elapsed(void)
 
 void plat_flame_loop(const uint8_t *pcm, unsigned count, unsigned delay)
 {
+    uint32_t psw = audio_irq_save();
+
     flame_size = 0;
     vsu[0x484] = 0x88;
     halo_flame_samples = halo_flame_signal = 0;
     flame_pcm = pcm;
     flame_delay = delay;
     flame_size = count;
+    if (count)
+        audio_active_mask |= AUDIO_BIT_FLAME;
+    else
+        audio_active_mask &= (uint8_t)~AUDIO_BIT_FLAME;
+    audio_irq_restore(psw);
     if (count) set_sample_timer(1);
-    else if (!music_active && !effect_size && !feedback_size && !engine_limit && !world_size)
-        set_sample_timer(0);
+    else if (!audio_active_mask) set_sample_timer(0);
 }
 
 void plat_flame_gain(unsigned gain)
@@ -540,6 +664,8 @@ void plat_flame_gain(unsigned gain)
 
 void plat_engine_loop(const uint8_t *pcm, unsigned count, unsigned pitch)
 {
+    uint32_t psw = audio_irq_save();
+
     engine_limit = 0;
     vsu[0x4c4] = 0x88;
     if (count) {
@@ -547,10 +673,13 @@ void plat_engine_loop(const uint8_t *pcm, unsigned count, unsigned pitch)
         engine_cursor = 0;
         engine_pitch = pitch;
         engine_limit = count << 8;
-        set_sample_timer(1);
-    } else if (!music_active && !effect_size && !feedback_size && !flame_size && !world_size) {
-        set_sample_timer(0);
+        audio_active_mask |= AUDIO_BIT_ENGINE;
+    } else {
+        audio_active_mask &= (uint8_t)~AUDIO_BIT_ENGINE;
     }
+    audio_irq_restore(psw);
+    if (count) set_sample_timer(1);
+    else if (!audio_active_mask) set_sample_timer(0);
 }
 
 void plat_engine_pitch(unsigned pitch)
@@ -565,11 +694,16 @@ int plat_feedback_busy(void)
 
 int plat_audio_busy(void)
 {
-    int playing = effect_size != 0;
+    int playing = effect_size != 0 && !effect_loop;
 
-    if (!playing && !music_active && !feedback_size && !flame_size && !engine_limit && !world_size)
+    if (!audio_active_mask)
         set_sample_timer(0);
     return playing;
+}
+
+int plat_audio_looping(unsigned wave)
+{
+    return effect_loop != 0 && effect_size != 0 && effect_wave == wave;
 }
 #endif
 

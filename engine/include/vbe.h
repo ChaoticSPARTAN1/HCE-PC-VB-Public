@@ -70,10 +70,16 @@ static inline int32_t mul_parts(int32_t a, int32_t b, int32_t *high)
 
 static inline int32_t MUL_HI(int32_t a, int32_t b)
 {
+#ifdef __v810__
+    __asm__("mul %1, %0\n\tmov r30, %0"
+            : "+r"(a) : "r"(b) : "r30", "cc");
+    return a;
+#else
     int32_t hi;
 
     (void)mul_parts(a, b, &hi);
     return hi;
+#endif
 }
 
 /* Arithmetic shift right of the 64-bit product; shift is a constant 1..31. */
@@ -85,7 +91,17 @@ static inline int32_t mul_shift(int32_t a, int32_t b, int shift)
     return (int32_t)((lo >> shift) | ((uint32_t)hi << (32 - shift)));
 }
 
+#ifdef __v810__
+static inline int32_t mul_q16(int32_t a, int32_t b)
+{
+    __asm__("mul %1, %0\n\tshr 16, %0\n\tshl 16, r30\n\tor r30, %0"
+            : "+r"(a) : "r"(b) : "r30", "cc");
+    return a;
+}
+#define FX_MUL(a, b) ((fx)mul_q16((a), (b)))
+#else
 #define FX_MUL(a, b) ((fx)mul_shift((a), (b), 16))
+#endif
 
 typedef struct { fx x, y, z; } vbe_vert;
 
@@ -214,14 +230,24 @@ typedef struct {
     uint8_t           flip;
     uint8_t           column_mask; /* low bits repeat over columns; zero uses all columns */
     uint8_t           split_row; /* nonzero clips the main sprite at this source row */
+    uint8_t           fx_flags; /* 3P Fresnel shield static / tiny blood clamping */
     const vbe_sprite *lower_sprite; /* optional same-size sprite behind the main sprite */
 } vbe_billboard;
 
 /* Full-bright masked scenery yields if a run would exhaust world spans. */
 #define VBE_BILLBOARD_GLOW 0x80u
 
+#define VBE_BB_FX_NONE            0u
+#define VBE_BB_FX_SHIELD_HIT      1u
+#define VBE_BB_FX_SHIELD_POP      2u
+#define VBE_BB_FX_SHIELD_RECHARGE 3u
+#define VBE_BB_FX_OVERSHIELD      4u
+#define VBE_BB_FX_TINY_BLOOD      5u
+#define VBE_BB_FX(mode, param) ((uint8_t)(((mode) & 7u) | (((param) & 31u) << 3)))
+
 /* The list stays in use until replaced, and must outlive the render calls. */
 void vbe_set_billboards(const vbe_billboard *list, int count);
+void vbe_set_shield_noise(const uint8_t *noise64);
 /* An optional camera-centered 3D layer drawn behind the level and billboards. */
 void vbe_set_background(const vbe_level *level);
 #ifdef VBE_SURFACE_TEXTURES
@@ -239,6 +265,9 @@ int vbe_level_bind(vbe_level *level, const void *blob, uint32_t size);
 
 /* Renders both eyes. Each buffer is VBE_W * VBE_FB_STRIDE words in the VIP
  * layout (column major, 2bpp, low bits topmost) and must arrive zeroed. */
+#ifdef HALO_COOPERATIVE_RENDER
+void vbe_set_render_checkpoint(void (*checkpoint)(void));
+#endif
 void vbe_render(const vbe_level *level, const vbe_camera *camera,
                 uint32_t *left, uint32_t *right, vbe_stats *stats);
 

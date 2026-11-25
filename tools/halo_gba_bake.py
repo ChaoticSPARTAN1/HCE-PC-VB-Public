@@ -249,6 +249,7 @@ def _finish_receipt(workspace, caches, inputs, input_hashes, tool_hashes, naviga
         required = ["weapons/tuning.json", "weapons/reload.json", "weapons/reload_magazines.json",
                     "audio/manifest.json", "hud/hud.png", "hud/hud.json", "hud/weapon_icons.json",
                     "menu/menu_bg.png", "vehicles/vehicles.json", "vehicles/turret_far.json",
+                    "vehicles/rwarthog_far.json",
                     "sprites/pickups.png", "sprites/powerups.png", "sprites/impacts.png", "sprites/effects2.png",
                     "sprites/effects.png", "sprites/flame.png", "sprites/flame_source.json", "sprites/streaks.png"]
         required.extend(f"sprites/soldier_{key}.{suffix}" for key in ACTOR_SHEETS for suffix in ("png", "json"))
@@ -279,7 +280,8 @@ def _finish_receipt(workspace, caches, inputs, input_hashes, tool_hashes, naviga
               for path in sorted((baked / folder).glob("*")) if path.is_file()}
     shared.update({path.relative_to(workspace).as_posix(): file_hash(path) for path in
                    (baked / "vehicles/vehicles.json", baked / "vehicles/turret_far.json",
-                    baked / "vehicles/warthog_far.json", workspace / "build/gen/tuning_data.h") if path.is_file()})
+                    baked / "vehicles/warthog_far.json", baked / "vehicles/rwarthog_far.json",
+                    workspace / "build/gen/tuning_data.h") if path.is_file()})
     if not navigation_only:
         for name in ("shield.json", "shield_static.png", "shield_plasma.png"):
             path = baked.parent / "traversal" / name

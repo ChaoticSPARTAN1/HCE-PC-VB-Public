@@ -128,9 +128,11 @@ int world_in_hill(const zone_point *hill, const actor *a)
     for (i = 0; i < hill->count; ++i) {
         const nav_point *p = &outline[i];
         const nav_point *q = &outline[i + 1 == hill->count ? 0 : i + 1];
+        int32_t hi1, hi2;
+        uint32_t lo1 = (uint32_t)mul_parts(q->x - p->x, a->z - p->z, &hi1);
+        uint32_t lo2 = (uint32_t)mul_parts(q->z - p->z, a->x - p->x, &hi2);
 
-        if ((int64_t)(q->x - p->x) * (a->z - p->z) <
-            (int64_t)(q->z - p->z) * (a->x - p->x)) return 0;
+        if (hi1 < hi2 || (hi1 == hi2 && lo1 < lo2)) return 0;
     }
     return 1;
 }

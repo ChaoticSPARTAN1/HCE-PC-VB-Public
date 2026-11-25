@@ -36,7 +36,11 @@ static uint8_t source_rules;
 static uint8_t vehicle_respawn = VEHICLE_RESPAWN_60;
 static uint8_t pause_page, pause_cursor;
 static int menu_x_shift;
+#ifdef HALO_COOPERATIVE_RENDER
+enum { SETTING_DRAW_SIM = 8, SETTING_CREDITS = 9, SETTING_PROFILE = 10 };
+#else
 enum { SETTING_CREDITS = 8, SETTING_PROFILE = 9 };
+#endif
 static char profile_draft[HALO_PROFILE_NAME_BYTES];
 static const int8_t profile_keys[4][11] = {
     {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9},
@@ -206,7 +210,13 @@ static void load_profile(void)
     profile.aim_assist = data[3];
     profile.stereo = data[4] & 1;
 #ifdef HALO_IMPORT
-    if (data[4] & 0x80) profile.quality = (data[4] >> 1) & (VIDEO_FAST_WORLD | VIDEO_HIDE_RING);
+    if (data[4] & 0x80) {
+        unsigned mask = VIDEO_FAST_WORLD | VIDEO_HIDE_RING;
+#ifdef HALO_COOPERATIVE_RENDER
+        mask |= VIDEO_DURING_DRAW_SIM;
+#endif
+        profile.quality = (data[4] >> 1) & mask;
+    }
     if (data[PROFILE_RECORD_SIZE - 2] == PROFILE_NAME_MAGIC &&
         data[PROFILE_RECORD_SIZE - 1] == profile_name_check(data + SAVE_SIZE) &&
         menu_valid_profile_name((const char *)data + SAVE_SIZE)) {
@@ -499,6 +509,9 @@ static void adjust_settings(int row, int delta)
 #ifdef HALO_IMPORT
     case 6: profile.quality ^= VIDEO_FAST_WORLD; break;
     case 7: profile.quality ^= VIDEO_HIDE_RING; break;
+#ifdef HALO_COOPERATIVE_RENDER
+    case SETTING_DRAW_SIM: profile.quality ^= VIDEO_DURING_DRAW_SIM; break;
+#endif
 #endif
     default: return;
     }
@@ -516,7 +529,12 @@ void menu_pause_begin(void)
 
 int menu_pause_tick(uint32_t pressed)
 {
-    int rows = pause_page == PAUSE_SETTINGS ? 5 : pause_page == PAUSE_MAIN ? 4 : 0;
+    static const uint8_t settings_rows[] = { 0, 1, 3, 6, 7
+#ifdef HALO_COOPERATIVE_RENDER
+        , SETTING_DRAW_SIM
+#endif
+    };
+    int rows = pause_page == PAUSE_SETTINGS ? sizeof settings_rows : pause_page == PAUSE_MAIN ? 4 : 0;
     int step = !!(pressed & PAD_LD) - !!(pressed & PAD_LU);
 
     if (pause_page == PAUSE_CONFIRM) {
@@ -545,7 +563,6 @@ int menu_pause_tick(uint32_t pressed)
         game.sfx_flags |= SFX_MOVE;
     }
     if (pause_page == PAUSE_SETTINGS) {
-        static const uint8_t settings_rows[] = { 0, 1, 3, 6, 7 };
         int delta = !!(pressed & PAD_LR) - !!(pressed & PAD_LL);
         if (delta) {
             adjust_settings(settings_rows[pause_cursor], delta);
@@ -825,6 +842,9 @@ static void row(uint32_t *fb, int index, const char *label, const char *value, i
 
 #ifdef HALO_IMPORT
     if (page == PAGE_MATCH) y = 42 + index * (page_rows() > 11 ? 13 : 15);
+#ifdef HALO_COOPERATIVE_RENDER
+    if (page == PAGE_SETTINGS) y = 44 + index * 13;
+#endif
     shift = menu_x_shift;
     shade = 3;
     if (cursor == index) {
@@ -965,7 +985,7 @@ void menu_waypoint(uint32_t *fb, unsigned kind, int x, int y)
     }
 }
 
-void menu_damage_arrow(uint32_t *fb, unsigned direction)
+void menu_damage_arrow(uint32_t *fb, unsigned direction, int shift)
 {
     static const uint16_t x[] = { 128, 358, 128, 10 };
     static const uint8_t y[] = { 2, 3, 11, 3 };
@@ -975,14 +995,18 @@ void menu_damage_arrow(uint32_t *fb, unsigned direction)
     int column, row;
 
     for (column = 0; column < width; ++column) {
-        uint32_t *dst = fb + (x[direction] + column) * VBE_FB_STRIDE + y[direction];
+        int col = (int)x[direction] + shift + column;
+        uint32_t *dst = (unsigned)col < VBE_W ? fb + col * VBE_FB_STRIDE + y[direction] : 0;
 
         for (row = 0; row < height_words; ++row) {
             uint32_t word = plate_word(&pixels);
-            uint32_t mask = (word | (word >> 1)) & 0x55555555u;
 
-            mask |= mask << 1;
-            dst[row] = (dst[row] & ~mask) | word;
+            if (dst) {
+                uint32_t mask = (word | (word >> 1)) & 0x55555555u;
+
+                mask |= mask << 1;
+                dst[row] = (dst[row] & ~mask) | word;
+            }
         }
     }
 }
@@ -1025,6 +1049,9 @@ void menu_pause_draw(uint32_t *fb, int shift)
     static const char *const actions[] = { "RESUME GAME", "CHANGE SETTINGS", "CONTROLS", "LEAVE GAME" };
     static const char *const video_names[] = {
         "LOOK SENSITIVITY", "INVERT LOOK", "3D DEPTH", "WORLD RESOLUTION", "SKY RING"
+#ifdef HALO_COOPERATIVE_RENDER
+        , "DURING-DRAW SIM"
+#endif
     };
     int i;
 
@@ -1047,10 +1074,13 @@ void menu_pause_draw(uint32_t *fb, int shift)
             0, profile.invert ? "ON" : "OFF", profile.stereo ? "ON" : "OFF",
             profile.quality & VIDEO_FAST_WORLD ? "25%" : "50%",
             profile.quality & VIDEO_HIDE_RING ? "OFF" : "ON"
+#ifdef HALO_COOPERATIVE_RENDER
+            , profile.quality & VIDEO_DURING_DRAW_SIM ? "ON" : "OFF"
+#endif
         };
 
         centered_text(fb, 49, "CHANGE SETTINGS", 3);
-        for (i = 0; i < 5; ++i) {
+        for (i = 0; i < (int)(sizeof values / sizeof values[0]); ++i) {
             int y = 68 + i * 14;
             int shade = 3;
 
@@ -1060,6 +1090,12 @@ void menu_pause_draw(uint32_t *fb, int shift)
             else menu_number(fb, 226, y, profile.sensitivity, shade);
         }
         centered_text(fb, 150, "LEFT / RIGHT CHANGE    B BACK", 2);
+#ifdef HALO_COOPERATIVE_RENDER
+        if (pause_cursor == 5) {
+            centered_text(fb, 159, "LOCAL INPUT AND SOUND RESPOND EARLIER", 2);
+            centered_text(fb, 167, "THE NEXT PICTURE CAN TAKE LONGER", 2);
+        }
+#endif
     } else {
         for (i = 0; i < 4; ++i) {
             int y = 59 + i * 18;
@@ -1329,6 +1365,11 @@ static void draw_page(uint32_t *fb)
 #ifdef HALO_IMPORT
         row(fb, 6, "WORLD RESOLUTION", profile.quality & VIDEO_FAST_WORLD ? "25%" : "50%", -1);
         row(fb, 7, "SKY RING", profile.quality & VIDEO_HIDE_RING ? "OFF" : "ON", -1);
+#ifdef HALO_COOPERATIVE_RENDER
+        row(fb, SETTING_DRAW_SIM, "DURING-DRAW SIM", profile.quality & VIDEO_DURING_DRAW_SIM ? "ON" : "OFF", -1);
+        if (cursor == SETTING_DRAW_SIM)
+            menu_text(fb, 60, 184, "EARLIER INPUT AND SOUND  /  PICTURE MAY TAKE LONGER", 2);
+#endif
         row(fb, SETTING_CREDITS, "CREDITS", 0, -1);
         row(fb, SETTING_PROFILE, "PROFILE NAME", profile.name[0] ? profile.name : "PLAYER", -1);
         menu_text(fb, 60, 195, "LEFT / RIGHT CHANGE    A SELECT    B BACK", 2);

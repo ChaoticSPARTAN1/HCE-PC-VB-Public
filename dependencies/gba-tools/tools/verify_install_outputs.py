@@ -299,7 +299,7 @@ def verify(phase,maps):
         for name in maps:
             overview=json.loads((BAKED/'overheads'/(name+'.json')).read_text())
             if overview.get('style')!='GBA native pixel overview' or not overview.get('full_land_outline'):raise ValueError('Retired loading-screen style: '+name)
-        dka=Path(os.environ.get('DEVKITARM',r'C:\msys64\opt\devkitpro\devkitARM'))
+        dka=Path(os.environ.get('DEVKITARM','devkitARM'))
         symbols=subprocess.check_output([str(dka/'bin/arm-none-eabi-nm.exe'),str(elf)],text=True)
         table={fields[2]:int(fields[0],16) for line in symbols.splitlines() if len(fields:=line.split())==3}
         stack=0x03007F00-table['__iwram_overlay_end'];free=0x02040000-table['__end__']

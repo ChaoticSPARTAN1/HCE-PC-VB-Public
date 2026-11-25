@@ -665,6 +665,7 @@ void bot_think(int index, actor_cmd *cmd)
         const actor *o = &game.actors[a->target];
         int err = aim_error[game.setup.difficulty];
 #ifdef HALO_IMPORT
+        static const uint8_t halo_aim_error[4] = { 44, 28, 14, 6 };
         unsigned slot = a->slot;
         int id = a->weapon[slot];
 
@@ -672,7 +673,7 @@ void bot_think(int index, actor_cmd *cmd)
             if (!(cmd->buttons & CMD_RELOAD)) cmd->buttons = CMD_SWAP;
             return;
         }
-        err = (err + 1) / 2;
+        err = halo_aim_error[game.setup.difficulty & 3u];
 #endif
         int32_t jitter = (int32_t)(game_rand() % (uint32_t)(err * 2 + 1)) - err;
         fx dx = o->x - a->x, dz = o->z - a->z;
@@ -686,7 +687,17 @@ void bot_think(int index, actor_cmd *cmd)
             rise -= 1024;
         }
         face(a, yaw, 16 * 40);
+#ifdef HALO_IMPORT
+        {
+            int32_t pjit = (int32_t)(game_rand() % (uint32_t)(err + 1)) - (err >> 1);
+            int32_t p = rise + pjit;
+            if (p > PITCH_LIMIT) p = PITCH_LIMIT;
+            if (p < -PITCH_LIMIT) p = -PITCH_LIMIT;
+            a->pitch16 = p << 4;
+        }
+#else
         a->pitch16 = rise << 4;
+#endif
         if ((game.tick & 15) == 0) {
             a->strafe_dir = (uint8_t)(game_rand() & 1);
         }
@@ -711,11 +722,27 @@ void bot_think(int index, actor_cmd *cmd)
 #ifdef HALO_IMPORT
         if (on_hill) cmd->strafe = cmd->forward = 0;
         else if (hill) approach_hill(a, hill, cmd, 1);
+        if (game.setup.difficulty >= 1 && a->on_ground && !on_hill && dist > 2 * FX_ONE && dist < 18 * FX_ONE &&
+            (game_rand() % 96u) == 0) {
+            cmd->buttons |= CMD_JUMP;
+        }
 #endif
         if (!a->react) {
 #ifdef HALO_IMPORT
             int32_t off = ((bearing - (a->yaw16 >> 4) + 512) & 1023) - 512;
+            int los_clear = 0;
 
+            if (dist <= w->range || (dist < 14 * FX_ONE && dist > 6 * FX_ONE)) {
+                const fx eye[3] = { a->x, a->y + EYE_STAND, a->z };
+                const fx chest[3] = { o->x, o->y + 58982, o->z };
+                int32_t hit;
+
+                los_clear = !world_ray(eye, chest, &hit);
+                if (!los_clear) {
+                    a->target = -1;
+                    a->los = 0;
+                }
+            }
             if (dist < MELEE_REACH && off > -64 && off < 64 && !a->melee &&
                 nav_height_distance(o->y - a->y) < FX_ONE && !(a->last_buttons & CMD_MELEE)) {
                 cmd->buttons |= CMD_MELEE;
@@ -723,10 +750,10 @@ void bot_think(int index, actor_cmd *cmd)
                 /* An empty launcher can reload while its target is inside
                  * the unsafe splash distance. Only firing needs the guard. */
                 cmd->buttons |= CMD_RELOAD_WEAPON;
-            } else if (id >= 0 && bot_has_ammo(a, slot) && !a->spawn_guard &&
+            } else if (los_clear && id >= 0 && bot_has_ammo(a, slot) && !a->spawn_guard &&
                 dist <= w->range && off >= -err && off <= err &&
                 (!w->splash || dist > w->splash)) bot_fire(a, cmd, id, dist);
-            if (!a->cool && !a->melee && !a->throw_ticks &&
+            if (los_clear && !a->cool && !a->melee && !a->throw_ticks &&
                 a->grenades[a->gren_type] && dist < 14 * FX_ONE && dist > 6 * FX_ONE &&
                 off >= -err && off <= err && (game_rand() & 127) == 0) {
                 cmd->buttons |= CMD_GRENADE;

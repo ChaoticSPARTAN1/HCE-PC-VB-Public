@@ -5,6 +5,7 @@ import hashlib
 import heapq
 import json
 import math
+import random
 import os
 import re
 import shutil
@@ -827,12 +828,11 @@ def navigation(path, source_spawns, flags, teleporters, collision, gba_project, 
 
 def qualify_geometry(candidates, fallback, output, *, surface_textures=False):
     """Select the smallest BSP that agrees with the unsplit reference."""
-    compiler = shutil.which("gcc")
+    from halo_nav_bridge import find_host_gcc
+
+    compiler = find_host_gcc()
     if not compiler:
-        candidate = Path("C:/msys64/mingw64/bin/gcc.exe")
-        if not candidate.is_file():
-            raise FileNotFoundError("MSYS2 MinGW64 GCC is required for geometry validation")
-        compiler = str(candidate)
+        raise FileNotFoundError("Host GCC is required for geometry validation (set HCE_VB_HOST_GCC or add gcc to PATH)")
     env = os.environ.copy()
     env["PATH"] = str(Path(compiler).parent) + os.pathsep + env["PATH"]
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -1089,10 +1089,11 @@ def compile_map(extracted, output, gba_world, gba_project, key, collections, *, 
     for label, mesh, weight in (("baseline", faces, 6), ("weighted", faces, 24),
                                 ("merged", merged, 24), ("merged-heavy", merged, 96)):
         compile_candidate(label, mesh, weight)
-    if key in ("bloodgulch", "infinity") and not (wall_textures or surface_textures):
-        # These two terrain-heavy maps benefit from local subtree bounds.
+    if len(merged) >= 512 and not (wall_textures or surface_textures):
+        # Outdoor and large arenas benefit from axial vertical partitions.
         # The same unsplit-source stereo check qualifies every candidate.
         compile_candidate("merged-spatial", merged, 24, vertical_threshold=64)
+        compile_candidate("merged-spatial-32", merged, 24, vertical_threshold=32)
 
     def fallback():
         yield compile_candidate("merged-balanced", merged, 12)
@@ -2040,6 +2041,144 @@ def source_impact_effects(cache, add_fx, parts, next_index):
     return sources
 
 
+def water_contact_particles(cache):
+    from bake_vehicle_fx import particles, resolved_frames
+
+    contact = source_charged_wall_audio(cache)
+    water = next(row for row in contact["materials"] if row["material"] == "water")
+    binding, = water["responses"]
+    effect = cache.tag("effe", binding["effect"])
+    event, = cache.block(effect.address + cache.fields("Effect")["events"], "EffectEvent", 32)
+    kind = "EffectEvent"
+    if any(cache.value(event, kind, "duration bounds", "<2f") +
+           cache.value(event, kind, "delay bounds", "<2f") +
+           cache.value(event, kind, "skip fraction", "<f")):
+        raise ValueError(f"Charged water particle timing changed in {cache.name}")
+    markers = cache.block(effect.address + cache.fields("Effect")["locations"], "EffectLocation", 32)
+    emitters = cache.block(event + cache.fields(kind)["particles"], "EffectParticle", 128)
+    layers = []
+    for emitter, source in zip(emitters, particles(cache, effect.name), strict=True):
+        marker = cache.value(emitter, "EffectParticle", "location", "<h")[0]
+        environment = cache.value(emitter, "EffectParticle", "create in", "<H")[0]
+        spread = cache.value(emitter, "EffectParticle", "distribution radius", "<2f")
+        cone = cache.value(emitter, "EffectParticle", "velocity cone angle", "<f")[0]
+        if cache.string(markers[marker]) != "gravity" or environment not in (0, 2):
+            raise ValueError(f"Unsupported charged water emitter in {cache.name}")
+        frame, = resolved_frames(cache, source)
+        plate = frame.convert("RGBA")
+        source.update(marker="gravity", environment=environment, distribution_radius=spread,
+                      velocity_cone=cone, rgba_sha256=hashlib.sha256(plate.tobytes()).hexdigest())
+        layers.append((source, plate))
+    return binding, layers
+
+
+def source_charged_water_fx(xbox, pc):
+    """Flatten the source water emitters into one deterministic 2-bit effect board."""
+    from bake_vehicle_fx import particle_tint
+    from gen_mechanics import TICK_HZ
+
+    binding, layers = water_contact_particles(xbox)
+    pc_binding, pc_layers = water_contact_particles(pc)
+    signature = lambda source: {key: val for key, val in source.items() if key != "point_physics"}
+    if binding != pc_binding or [signature(s) for s, _ in layers] != [signature(s) for s, _ in pc_layers]:
+        raise ValueError("Xbox and PC charged water particle sources disagree")
+
+    rng = random.Random(0)
+    particles, counts = [], []
+    for source, image in layers:
+        count = rng.randint(*source["count"])
+        counts.append(count)
+        physics = source["point_physics"]
+        medium = "water" if source["environment"] == 2 else "air"
+        # Original point physics uses zero wind here for the offline projection.
+        mass = physics["mass scale"] + {"air": .0011, "water": 1.0}[medium] * 118613.34
+        acceleration = 0.0035651792 * 30**2 * physics[medium + " gravity scale"]
+        for _ in range(count):
+            radius = rng.uniform(*source["radius"])
+            lifespan = rng.uniform(*source["lifespan"])
+            tint = particle_tint(source, rng.random())
+            speed = rng.uniform(*source["velocity"])
+            bearing = rng.random() * math.tau
+            angle = rng.random() * source["velocity_cone"]
+            forward = -1 if source["direction"][0] > 0 else 1
+            vx = speed * math.sin(angle) * math.cos(bearing)
+            vy = forward * speed * math.cos(angle)
+            vz = speed * math.sin(angle) * math.sin(bearing)
+            distance = rng.uniform(*source["distribution_radius"])
+            height = rng.uniform(-1, 1)
+            bearing = rng.random() * math.tau
+            spread = distance * math.sqrt(1 - height**2)
+            start = (spread * math.cos(bearing), distance * height, spread * math.sin(bearing))
+            drag = physics[medium + " friction"] / (mass * radius)
+            plate = image
+            if source["emitter_flags"] & 2:
+                plate = plate.rotate(rng.random() * 360, resample=Image.Resampling.BICUBIC)
+            particles.append((source, plate, lifespan, radius, tint, start, (vx, vy, vz), drag,
+                              acceleration))
+
+    side = 24
+    ticks = max(1, round(TICK_HZ * .16))
+    frames, extent = [], 0.0
+    for tick in range(0, math.ceil(max(p[2] for p in particles) * TICK_HZ), ticks):
+        age = tick / TICK_HZ
+        active = []
+        for source, plate, life, radius, tint, start, velocity, drag, accel in particles:
+            if age >= life:
+                continue
+            distance = -math.expm1(-drag * age) / drag
+            x, y, z = [a + speed * distance for a, speed in zip(start, velocity, strict=True)]
+            y += accel * (age - distance) / drag
+            a, b = source["radius_animation"]
+            width = 2 * radius * (a + (b - a) * age / life)
+            height = width * plate.height / plate.width
+            fade_in = min(1, age / source["fade_in"]) if source["fade_in"] else 1
+            fade_out = min(1, (life - age) / source["fade_out"]) if source["fade_out"] else 1
+            alpha = tint[0] * fade_in * fade_out
+            extent = max(extent, abs(x) + width / 2, abs(y) + height / 2)
+            active.append((z, x, y, width, height, plate, source["blend"], alpha, tint[1:]))
+        frames.append(active)
+
+    images = []
+    scale = side / (2 * extent)
+    for active in frames:
+        rgb = np.zeros((side, side, 3), dtype=np.float32)
+        for _, x, y, w, h, plate, blend, alpha, tint in sorted(active, key=lambda row: -row[0]):
+            width, height = max(1, round(w * scale)), max(1, round(h * scale))
+            layer = Image.new("RGBA", (side, side))
+            layer.paste(plate.resize((width, height), Image.Resampling.BOX),
+                        (round(side / 2 + x * scale - width / 2),
+                         round(side / 2 - y * scale - height / 2)))
+            rgba = np.asarray(layer, dtype=np.float32)
+            coverage = rgba[:, :, 3:] * (alpha / 255)
+            light = rgba[:, :, :3] * tint * coverage
+            rgb = rgb + light if blend == 3 else rgb * (1 - coverage) + light
+        coverage = np.where(rgb.max(axis=2) >= 18, 255, 0)
+        images.append(Image.fromarray(np.dstack((rgb.clip(0, 255), coverage)).astype(np.uint8)))
+    while images and not np.any(shade_image(images[-1])):
+        images.pop()
+    if not images:
+        raise ValueError("Source charged water splash vanished at native resolution")
+    size = min(24, round(2 * extent * SCALE * 4))
+    receipt = dict(response=binding, caches=[xbox.name, pc.name], particles=[s for s, _ in layers],
+                   sampled_particle_counts=counts, sample_seed=0, frames=len(images), frame_ticks=ticks,
+                   width_metres=size / 4, unscaled_width_metres=2 * extent * SCALE,
+                   representation="one screen-aligned board, zero wind, fixed air/water drag, "
+                                  "water material as emitter gate, capped to a six-metre footprint",
+                   packed_frame_sha256=[hashlib.sha256(shade_image(im).tobytes()).hexdigest()
+                                        for im in images])
+    return ("charged_water_impact", images, ticks, size), receipt
+
+
+def effect_sprite_row(parts, key, images, frame_ticks, size_quarters):
+    cells = []
+    for index, image in enumerate(images):
+        code, entry = sprite_c(f"{key}_{index}", shade_image(image))
+        parts.append(code)
+        cells.append(entry)
+    parts.append(f"static const vbe_sprite {key}[] = {{{','.join(cells)}}};\n")
+    return f"{{{key},{len(cells)},{frame_ticks},{size_quarters}}}"
+
+
 def art(baked, viewmodels, output, used, gun_used, source_cache, framing, collections, tank_cache,
         xbox_actor_cache, pc_actor_cache):
     parts = ['#include "game.h"\n', font_c()]
@@ -2159,6 +2298,81 @@ def art(baked, viewmodels, output, used, gun_used, source_cache, framing, collec
                 gun_names.append(pack_gun(f"gun_{i}_{frame}", path, layer))
     frames["needler"]["ammo_overlay"] = needler_ammo
     parts.append("const uint32_t *const art_guns[] = {" + ",".join(gun_names) + "};\n")
+
+    # Owned 3D Morton-unswizzled plasma shield noise (64-byte static LUT for 1P/3P Fresnel shield static).
+    # Always decode from xbox_actor_cache (beavercreek.map) so all 5 PC packs share identical noise.
+    shield_noise_tag = xbox_actor_cache.tag("bitm", r"characters\elite\bitmaps\plasma shield noise")
+    bd_rows = xbox_actor_cache.block(shield_noise_tag.address + xbox_actor_cache.fields("Bitmap")["bitmap data"], "BitmapData", 48)
+    if not bd_rows:
+        raise ValueError("Plasma shield noise bitmap has no image descriptors")
+    bd_raw = xbox_actor_cache.read(bd_rows[0], 48)
+    sig, nw, nh, nd, nkind, nfmt, nflags, _, _, _, npoff, nsize = struct.unpack_from("<4sHHHHHHhhHxxII", bd_raw)
+    if sig != b"mtib" or (nw, nh, nd) != (32, 32, 32) or nkind != 1 or nfmt != 3:
+        raise ValueError("Unexpected Xbox plasma shield noise 3D bitmap layout")
+    mip0_bytes = nw * nh * nd * 2
+    if nsize < mip0_bytes or npoff + mip0_bytes > len(xbox_actor_cache.map.data):
+        raise ValueError("Xbox plasma shield noise payload is truncated")
+    noise_src = xbox_actor_cache.map.data[npoff:npoff + mip0_bytes]
+    swizzled = bool(nflags & 8)
+
+    def _morton3(mx, my, mz):
+        mv = 0
+        for bit in range(5):
+            mv |= ((mx >> bit) & 1) << (3 * bit)
+            mv |= ((my >> bit) & 1) << (3 * bit + 1)
+            mv |= ((mz >> bit) & 1) << (3 * bit + 2)
+        return mv
+
+    slice0 = np.zeros((nh, nw), dtype=np.float32)
+    for my in range(nh):
+        for mx in range(nw):
+            midx = _morton3(mx, my, 0) if swizzled else (my * nw + mx)
+            slice0[my, mx] = noise_src[midx * 2]
+    # Downsample 32x32 slice0 to 8x8 via 4x4 box average and quantize to 0..3.
+    noise_arr = slice0.reshape(8, 4, 8, 4).mean(axis=(1, 3))
+    n_lo, n_hi = float(noise_arr.min()), float(noise_arr.max())
+    if n_hi > n_lo:
+        noise_q = np.clip(np.round((noise_arr - n_lo) * 3.0 / (n_hi - n_lo)), 0, 3).astype(np.uint8).ravel()
+    else:
+        noise_q = np.full(64, 2, dtype=np.uint8)
+    parts.append("const uint8_t halo_shield_noise[64] = {" + ",".join(str(int(v)) for v in noise_q) + "};\n")
+
+    # Owned 1P arm-only Fresnel shield masks (2x2 pixel cells, strictly zero weapon pixels).
+    arm_mask_rows = []
+    for i, (weapon, _) in enumerate(WEAPONS):
+        pose_ptrs = []
+        for pose_idx, suffix in enumerate(("_arm_mask.png", "_fire_arm_mask.png")):
+            mpath = folder / f"{weapon}{suffix}"
+            if not mpath.is_file():
+                pose_ptrs.append("0")
+                continue
+            gun_used.add(mpath)
+            with Image.open(mpath) as m_img:
+                m_arr = np.asarray(m_img.convert("L"), dtype=np.uint8)
+            h_px, w_px = m_arr.shape
+            bw, bh = w_px // 2, h_px // 2
+            # Strict zero-weapon-pixel invariant: require all 4 pixels in each 2x2 block to be arm pixels.
+            blocks = (m_arr[:bh * 2:2, :bw * 2:2] >= 128) & (m_arr[:bh * 2:2, 1:bw * 2:2] >= 128) & \
+                     (m_arr[1:bh * 2:2, :bw * 2:2] >= 128) & (m_arr[1:bh * 2:2, 1:bw * 2:2] >= 128)
+            ys, xs = np.nonzero(blocks)
+            if not xs.size:
+                pose_ptrs.append("0")
+                continue
+            bx0, bx1 = int(xs.min()), int(xs.max()) + 1
+            by0, by1 = int(ys.min()), int(ys.max()) + 1
+            cw, ch = bx1 - bx0, by1 - by0
+            sub = blocks[by0:by1, bx0:bx1].ravel()
+            nbytes = (sub.size + 7) // 8
+            packed_bits = bytearray(nbytes)
+            for idx_bit in np.flatnonzero(sub):
+                packed_bits[int(idx_bit) >> 3] |= 1 << (int(idx_bit) & 7)
+            bname = f"fp_arm_bits_{i}_{pose_idx}"
+            mname = f"fp_arm_mask_{i}_{pose_idx}"
+            parts.append(f"static const uint8_t {bname}[] = {{{','.join(map(str, packed_bits))}}};\n")
+            parts.append(f"static const halo_arm_mask {mname} = {{{bx0 * 2},{by0 * 2},{cw},{ch},{bname}}};\n")
+            pose_ptrs.append(f"&{mname}")
+        arm_mask_rows.append("{" + ",".join(pose_ptrs) + "}")
+    parts.append("const halo_arm_mask *const halo_fp_arm_masks[WEAPON_COUNT][2] = {" + ",".join(arm_mask_rows) + "};\n")
     throw_names = []
     for weapon, _ in WEAPONS:
         meta = framing["throw_sources"][weapon]
@@ -2288,13 +2502,7 @@ def art(baked, viewmodels, output, used, gun_used, source_cache, framing, collec
     fx_rows = []
 
     def add_fx(key, images, frame_ticks, size_quarters):
-        cells = []
-        for index, image in enumerate(images):
-            code, entry = sprite_c(f"{key}_{index}", shade_image(image))
-            parts.append(code)
-            cells.append(entry)
-        parts.append(f"static const vbe_sprite {key}[] = {{{','.join(cells)}}};\n")
-        fx_rows.append(f"{{{key},{len(cells)},{frame_ticks},{size_quarters}}}")
+        fx_rows.append(effect_sprite_row(parts, key, images, frame_ticks, size_quarters))
 
     with Image.open(impact_path) as impacts:
         for key, count, ticks, size in (("bullet_sparks", 4, 1, 2), ("frag_explosion", 6, 3, 8),
@@ -2365,8 +2573,45 @@ def art(baked, viewmodels, output, used, gun_used, source_cache, framing, collec
         add_fx("pellet_impact", images, 2, 2)
     for row in source_fx[3:]:
         add_fx(*row)
+    # Indices 21, 22, 23: owned shield spark, tiny crisp unshielded blood spray, and explosive scorch mark.
+    # Always decode from xbox_actor_cache (beavercreek.map) so all Xbox + PC packs share identical FX.
+    spark_tag = xbox_actor_cache.tag("bitm", r"effects\particles\energy\bitmaps\shield jackal spark")
+    spark_im = xbox_actor_cache.image(spark_tag, 0).convert("RGBA").resize((16, 16), Image.Resampling.BILINEAR)
+    add_fx("shield_spark", [spark_im, spark_im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)], 2, 2)
+
+    blood_tag = xbox_actor_cache.tag("bitm", r"effects\particles\solid\bitmaps\blood h impact")
+    blood_rgba = np.asarray(xbox_actor_cache.image(blood_tag, 0).convert("RGBA").resize((8, 8), Image.Resampling.BILINEAR), dtype=np.uint8).copy()
+    # Raise alpha cutoff (>= 96) so droplets stay crisp (never fuzzy blobs) and clamped to 2-5 px on screen.
+    blood_rgba[blood_rgba[..., 3] < 96, 3] = 0
+    if not np.any(blood_rgba[..., 3] >= 96):
+        blood_rgba = np.asarray(xbox_actor_cache.image(blood_tag, 0).convert("RGBA").resize((8, 8), Image.Resampling.BILINEAR), dtype=np.uint8)
+    add_fx("blood_spray", [Image.fromarray(blood_rgba)], 4, 1)
+
+    scorch_tag = xbox_actor_cache.tag("bitm", r"effects\decals\bullet holes\bitmaps\plasma burn large")
+    scorch_raw = np.asarray(xbox_actor_cache.image(scorch_tag, 0).convert("RGBA"), dtype=np.uint8)
+    # Double-multiply plate: the actual burn crater has low luma (< 96) or low alpha (< 64) vs neutral background.
+    scorch_luma = (0.299 * scorch_raw[..., 0] + 0.587 * scorch_raw[..., 1] + 0.114 * scorch_raw[..., 2])
+    crater_mask = (scorch_luma < 96) | (scorch_raw[..., 3] < 64)
+    cys, cxs = np.nonzero(crater_mask)
+    if cxs.size:
+        cropped = crater_mask[int(cys.min()):int(cys.max()) + 1, int(cxs.min()):int(cxs.max()) + 1]
+    else:
+        cropped = crater_mask
+    crater_im = Image.fromarray((cropped.astype(np.uint8) * 255), mode="L").resize((16, 16), Image.Resampling.BILINEAR)
+    crater_16 = np.asarray(crater_im, dtype=np.uint8) >= 96
+    scorch_out = np.zeros((16, 16, 4), dtype=np.uint8)
+    scorch_out[crater_16] = (96, 24, 24, 255)
+    add_fx("scorch_mark", [Image.fromarray(scorch_out)], 200, 4)
+
     material_effects = source_impact_effects(tank_cache, add_fx, parts, len(fx_rows))
+    water_fx, water_receipt = source_charged_water_fx(xbox_actor_cache, pc_actor_cache)
+    water_receipt["fx"] = len(fx_rows)
+    if len(fx_rows) >= 255:
+        raise ValueError("Charged water effect exceeds the simulation's sprite index range")
+    parts.append(f"const uint8_t halo_charged_water_fx = {len(fx_rows)};\n")
+    add_fx(*water_fx)
     effects_receipt = dict(**source_effects,
+                           charged_water_impact=water_receipt,
                            source_material_impacts=material_effects,
                            source_impact_sequences={key: impact_info["sources"][key] for key in (
                                "plasma_splash", "pp_impact", "overcharge_impact", "bullet_dust")},
@@ -2672,17 +2917,15 @@ def vehicle_engine_loops(baked, used, blob):
     rows, receipts, shared = [], {}, {}
     start = len(blob)
     for key in ("rwarthog", "turret", "warthog", "ghost", "banshee", "scorpion"):
-        if key == "turret":
-            rows.append((0, 0, 0, 0))
-            continue
         track = vehicles[key]["loops"][0]
         name = track["events"]["loop"]
         event = events[name]
         path = folder / (name + ".wav")
-        if not track["scale"]["supported"] or not event["native_loop"] or sha(path) != event["file_sha256"]:
+        if (key != "turret" and not track["scale"]["supported"]) or not event["native_loop"] or sha(path) != event["file_sha256"]:
             raise ValueError(f"Vehicle engine loop differs from its source receipt: {name}")
         used.add(path)
-        identity = (event["file_sha256"], track["gain"])
+        effective_gain = max(track["gain"], 0.45) if key == "turret" else track["gain"]
+        identity = (event["file_sha256"], effective_gain)
         if identity not in shared:
             with wave.open(str(path), "rb") as wav:
                 samples = wav.getnframes()
@@ -2690,21 +2933,25 @@ def vehicle_engine_loops(baked, used, blob):
                         event["loop_end_sample"]) != (1, 1, 0, samples):
                     raise ValueError(f"Unexpected source loop layout: {name}")
                 data = np.frombuffer(wav.readframes(samples), dtype=np.uint8).astype(np.float64)
-                pcm = pcm4((data - 128) / 128, wav.getframerate(), 8 * track["gain"], loop=True)
+                pcm = pcm4((data - 128) / 128, wav.getframerate(), 8 * effective_gain, loop=True)
             if not pcm or 2 * len(pcm) >= (1 << 24) or all(word == 0x88 for word in pcm):
                 raise ValueError(f"Invalid Virtual Boy engine loop: {name}")
             shared[identity] = (len(blob), 2 * len(pcm), hashlib.sha256(pcm).hexdigest())
             blob.extend(pcm)
         offset, count, cooked_hash = shared[identity]
         pitch = track["phase_modifiers"]["loop"]
-        bounds = tuple(round(256 * pitch[field]) for field in ("zero_pitch_modifier", "one_pitch_modifier"))
-        if not all(0 < step < count * 256 for step in bounds) or not 0 < track["gain"] <= 1:
+        if key == "turret" and not track["scale"]["supported"]:
+            base_p = max(128, round(256 * pitch["zero_pitch_modifier"]))
+            bounds = (base_p, base_p)
+        else:
+            bounds = tuple(round(256 * pitch[field]) for field in ("zero_pitch_modifier", "one_pitch_modifier"))
+        if not all(0 < step < count * 256 for step in bounds) or not 0 < effective_gain <= 1:
             raise ValueError(f"Invalid source engine playback parameters: {name}")
         rows.append((offset, count, *bounds))
         receipts[key] = dict(source_tag=track["tag"], source_cache=event["source_cache"],
                              source_sha256=event["source_sha256"], input_wav_sha256=event["file_sha256"],
                              pcm_sha256=cooked_hash, offset=offset, samples=count, pitch_q8=bounds,
-                             authored_scale=track["scale"]["usage"], gain=track["gain"])
+                             authored_scale=track["scale"]["usage"], gain=effective_gain)
     return rows, dict(rate=5000, sample_bits=4, bytes=len(blob)-start, tracks=receipts)
 
 
@@ -2756,6 +3003,35 @@ def source_impact_audio(cache, turret_cache, tags_to_cues):
         else:
             table.append([row[0], *row])
     return table, receipts
+
+
+def source_charged_wall_audio(cache):
+    """Read the charged trigger's effective contact parts in packed material order."""
+    from bindings import effect_sounds
+
+    weapon = cache.tag("weap", r"weapons\plasma pistol\plasma pistol")
+    _, charged = cache.block(weapon.address + cache.fields("Weapon")["triggers"],
+                             "WeaponTrigger", 2)
+    projectile = cache.dependency(charged + cache.fields("WeaponTrigger")["projectile"], "proj")
+    rows = cache.block(projectile.address + cache.fields("Projectile")["projectile material response"],
+                       "ProjectileMaterialResponse", 40)
+    layout = cache.fields("ProjectileMaterialResponse")
+    families = {}
+    for index, (family, name) in IMPACT_MATERIALS.items():
+        row = rows[index]
+        response, flags, skip = cache.value(row, "ProjectileMaterialResponse", "potential response", "<HHf")
+        angles = cache.value(row, "ProjectileMaterialResponse", "potential between", "<2f")
+        velocities = cache.value(row, "ProjectileMaterialResponse", "potential and", "<2f")
+        # The original collision code takes the potential branch with these bounds.
+        if not response or flags or skip or angles[1] or velocities[1]:
+            raise ValueError(f"Charged contact selection changed in {cache.name}, material {index}")
+        effect = cache.dependency(row + layout["potential effect"], "effe")
+        sounds = [sound.name for sound in effect_sounds(cache, effect)] if effect else []
+        binding = families.setdefault(family, dict(material=name, responses=[]))
+        binding["responses"].append(dict(index=index, effect=effect.name if effect else None,
+                                         response=response, sounds=sounds))
+    return dict(projectile=projectile.name,
+                materials=[families[index] for index in sorted(families)])
 
 
 def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_caches=None, pc_maps=None):
@@ -2822,14 +3098,25 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
                "explode_fuel_rod", "empty", "vehicle_rwarthog_fire_0", "mp_teleporter_activate",
                "vehicle_turret_fire_0", "vehicle_warthog_fire_0", "shield_hit", "shield_down",
                "vehicle_ghost_fire_0", "vehicle_banshee_fire_0", "vehicle_banshee_fire_1",
-               "shield_recharge", "death", "flame_start", "flame_loop", "pickup_ammo", "pickup_grenade", "pickup_health",
+               "shield_recharge", "shield_low", "pump_shotgun", "hit_flesh", "vehicle_scorpion_suspension",
+               "death", "death_perm_1", "death_perm_2", "death_violent_perm_8", "death_violent_perm_6",
+               "flame_start", "flame_loop", "pickup_ammo", "pickup_grenade", "pickup_health",
                "pickup_overshield", "pickup_shotgun", "pickup_fuel_rod", "pickup_weapon", "pickup_camo")
     header = []
+    death_alias_map = {
+        "death": "HALO_WAVE_DEATH_0",
+        "death_perm_1": "HALO_WAVE_DEATH_1",
+        "death_perm_2": "HALO_WAVE_DEATH_2",
+        "death_violent_perm_8": "HALO_WAVE_DEATH_3",
+        "death_violent_perm_6": "HALO_WAVE_DEATH_4",
+    }
     for name in special:
         wave_id = cue(name)
         if wave_id < 0:
             raise FileNotFoundError(f"Missing source cue: {name}")
         header.append(f"#define HALO_WAVE_{name.upper()} {wave_id}")
+        if name in death_alias_map:
+            header.append(f"#define {death_alias_map[name]} {wave_id}")
     for name in source_cues:
         header.append(f"#define HALO_WAVE_{name.upper()} {len(names)}")
         names.append(name)
@@ -2867,20 +3154,48 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
     impact_index.update({tag: names.index(name) for name, tag in impact_tags.items()})
     impact_table, impact_receipt = source_impact_audio(named_cache("beavercreek"),
                                                         named_cache("deathisland"), impact_index)
+    charged_cache_names = ("beavercreek", "deathisland")
+    if pc_maps is not None:
+        charged_cache_names += ("pc:dangercanyon",)
+    charged = source_charged_wall_audio(named_cache(charged_cache_names[0]))
+    if any(source_charged_wall_audio(named_cache(name)) != charged for name in charged_cache_names[1:]):
+        raise ValueError("Xbox and PC charged bolt contact parts disagree")
+    original_cue_count = len(names)
+    charged_row = []
+    for material in charged["materials"]:
+        # One world voice carries the first authored direct sound part.
+        first = {next(iter(row["sounds"]), None) for row in material["responses"]}
+        if len(first) != 1:
+            raise ValueError(f"Ambiguous charged impact audio: {material['material']}")
+        tag, = first
+        if tag is not None and tag not in impact_index:
+            name = "charged_impact_" + material["material"]
+            impact_tags[name] = tag
+            impact_index[tag] = len(names)
+            names.append(name)
+        material["cue"] = impact_index[tag] if tag else -1
+        charged_row.append(material["cue"])
+    impact_table.append([charged_row[0], *charged_row, -1, -1])
+    charged.update(caches=charged_cache_names, unknown_material_cue=charged_row[0])
     world_names = set(world_wavs) | impact_tags.keys()
     world_names.update(names[row[0]] for row in bindings if row[0] >= 0)
     world_names.update(name for name in names
                        if name.startswith("explode_") or name.startswith("vehicle_") and "_fire_" in name)
     world_names.update(("fire_plasma_pistol_overcharge", "flame_loop", "needler_pop", "needler_supercombine",
-                        "plasma_stick", "tank_shell_impact"))
+                        "plasma_stick", "tank_shell_impact", "hit_flesh", "pump_shotgun",
+                        "vehicle_scorpion_suspension"))
     if len(names) > 128:
         raise ValueError("The Virtual Boy PCM completion table supports up to 128 cues")
     (output / "halo_sound_ids.h").write_text("\n".join(header) + "\n", encoding="ascii")
     rows = []
     blob = bytearray()
+    seen_pcm = {}
     source_receipts = {}
     world_receipts, ranges = {}, []
-    for name in names:
+    for index, name in enumerate(names):
+        if index == original_cue_count:
+            # Append newly bound impact recordings after the existing one-shots and loops.
+            loops, engine_receipt = vehicle_engine_loops(baked, used, blob)
         if name in source_cues or name in tank_cues or name in impact_tags:
             if name in tank_cues:
                 cache, path = tank_cache, tank_cues[name]
@@ -2913,7 +3228,14 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
             raise ValueError(f"Silent PCM cue: {name}")
         # Keep the full audible cue and 10 ms of silence at each end.
         clip = clip[max(0, audible[0] - 25):audible[-1] + 26]
-        rows.append((len(blob), 2 * len(clip)))
+        clip_sha = hashlib.sha256(clip).hexdigest()
+        if clip_sha in seen_pcm:
+            clip_offset, clip_samples = seen_pcm[clip_sha]
+        else:
+            clip_offset, clip_samples = len(blob), 2 * len(clip)
+            seen_pcm[clip_sha] = (clip_offset, clip_samples)
+            blob.extend(clip)
+        rows.append((clip_offset, clip_samples))
         if name in world_names:
             authored_cache = named_cache(spatial_source["source_cache"])
             sound = authored_cache.tag("snd!", spatial_source["source_tag"])
@@ -2928,12 +3250,12 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
                 raise ValueError(f"Invalid sound distance bounds for {name}: {authored}")
             ranges.append(bounds)
             world_receipts[name] = dict(**spatial_source, authored_distance=authored,
-                                        distance_q4=bounds, pcm_sha256=hashlib.sha256(clip).hexdigest(),
-                                        offset=len(blob), samples=2 * len(clip), cue=len(rows)-1)
+                                        distance_q4=bounds, pcm_sha256=clip_sha,
+                                        offset=clip_offset, samples=clip_samples, cue=len(rows)-1)
         else:
             ranges.append((0, 0))
-        blob.extend(clip)
-    loops, engine_receipt = vehicle_engine_loops(baked, used, blob)
+    if len(names) == original_cue_count:
+        loops, engine_receipt = vehicle_engine_loops(baked, used, blob)
     banshee_cache = named_cache("deathisland")
     banshee_fuel = banshee_cache.tag("proj", r"vehicles\banshee\mp_banshee fuel rod")
     banshee_effect = banshee_cache.dependency(banshee_fuel.address + banshee_cache.fields("Projectile")["effect"])
@@ -2963,7 +3285,7 @@ def audio(baked, output, used, source_cache, gba, tank_cache=None, *, spatial_ca
                        samples={name: row[1] for name, row in zip(names, rows)},
                        match_cache_cues=source_receipts,
                        world_audio=dict(cues=world_receipts, projectile_responses=impact_receipt,
-                                        gba_charged_bolt_wall_impact="impact_plasma"),
+                                        charged_bolt_wall_impact=charged),
                        vehicle_engine_loops=engine_receipt,
                        banshee_detonation=banshee_audio,
                        sha256=hashlib.sha256(blob).hexdigest())

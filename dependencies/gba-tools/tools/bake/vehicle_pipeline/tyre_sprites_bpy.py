@@ -3,7 +3,7 @@ each tyre's centre instead of mesh triangles, so the mesh budget goes to the hul
 Rendered in Blender (Cycles, as sprites_bpy.py) from ONE source tyre piece with its own
 base map and UVs; per-face light from the spun face normal with the mesh sun formula.
 
-  "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python scripts/tyre_sprites_bpy.py -- <type>
+  blender -b --factory-startup --python scripts/tyre_sprites_bpy.py -- <type>
 
 Cells: camera yaw 0..337.5 (22.5 steps; 0 = from the vehicle front, 90 = from the tyre
 outer side for the right-hand tyre), pitch 0 / 30 (above), 8 spin frames (rolling forward,

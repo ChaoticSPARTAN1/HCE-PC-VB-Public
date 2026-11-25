@@ -31,7 +31,7 @@ def main(argv):
         from cook_map import PROFILES
     except Exception:                     # cooker deps missing: treat every map as small
         PROFILES = {}
-    nm = os.environ.get('NM') or str(Path(os.environ.get('DEVKITARM', 'C:/msys64/opt/devkitpro/devkitARM')) / 'bin' / 'arm-none-eabi-nm')
+    nm = os.environ.get('NM') or str(Path(os.environ.get('DEVKITARM', 'devkitARM')) / 'bin' / 'arm-none-eabi-nm')
     out = subprocess.run([nm, '-S', '--size-sort', str(elf)], capture_output=True, text=True, check=True).stdout
     per = {k: 0 for k in keys}
     for line in out.splitlines():

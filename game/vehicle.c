@@ -19,6 +19,7 @@ static void vehicle_reset(vehicle *v, const vehicle_def *d)
     v->vx = v->vz = v->gun_pitch16 = v->tread_speed = v->tread_turn = 0;
     v->vy = d->top ? -1 : 0;
     v->wait = v->cool = v->fired = v->gun_spin = v->gun_phase = v->tank_fire_held = 0;
+    v->recoil_ticks = 0;
 }
 
 static void vehicle_idle_return(vehicle *v, const vehicle_def *d, unsigned ticks)
@@ -36,7 +37,11 @@ static void vehicle_idle_return(vehicle *v, const vehicle_def *d, unsigned ticks
     dx = v->x - v->home_x;
     dy = v->y - v->home_y;
     dz = v->z - v->home_z;
-    if (v->alive && (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz <= (int64_t)home_radius * home_radius) {
+    if (v->alive &&
+        dx >= -home_radius && dx <= home_radius &&
+        dy >= -home_radius && dy <= home_radius &&
+        dz >= -home_radius && dz <= home_radius &&
+        FX_MUL(dx, dx) + FX_MUL(dy, dy) + FX_MUL(dz, dz) <= FX_MUL(home_radius, home_radius)) {
         v->wait = 0;
     } else if (ticks && ++v->wait >= ticks) {
         vehicle_reset(v, d);
@@ -165,12 +170,12 @@ void vehicle_setup(void)
         if (race) {
             const actor *a = &game.actors[i];
             uint32_t marker, best = 0;
-            int64_t best_distance = INT64_MAX;
+            fx best_distance = INT32_MAX;
 
             for (marker = 0; marker < arena.head->race_vehicles; ++marker) {
                 fx dx = points[marker].x - a->x, dy = points[marker].y - a->y;
                 fx dz = points[marker].z - a->z;
-                int64_t distance = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+                fx distance = fx_dist3d(dx, dy, dz);
 
                 if (!(used_markers & (UINT32_C(1) << marker)) && distance < best_distance) {
                     best = marker;
@@ -261,12 +266,18 @@ int vehicle_try_enter(int index)
                 v->seat[s] = (int8_t)index;
                 a->vehicle = (int8_t)i;
                 a->seat = (int8_t)s;
+                a->crouched = 0;
                 a->reload = 0;
                 a->zoom = 0;
 #ifdef HALO_IMPORT
+                if (a->charge && index == link_player()) {
+                    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+                    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+                }
                 a->charge = 0;
                 a->throw_ticks = 0;
                 a->charge_release = a->fire_spin = 0;
+                a->shotgun_pump_pending = a->sniper_bolt = a->shell_bump_ticks = 0;
                 a->fire_fraction = 255;
                 vehicle_aim_on_entry(a, v);
 #endif
@@ -295,7 +306,12 @@ void vehicle_switch_seat(int index)
     a->seat = (int8_t)seat;
     a->yaw16 = v->yaw16;
     a->pitch16 = 0;
+    if (a->charge && index == link_player()) {
+        halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+        halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+    }
     a->reload = a->zoom = a->charge = 0;
+    a->shotgun_pump_pending = a->sniper_bolt = a->shell_bump_ticks = 0;
 }
 #endif
 
@@ -354,10 +370,19 @@ static void destroy(int index, int attacker)
     v->alive = 0;
 #ifdef HALO_IMPORT
     v->wait = 0;
+    v->recoil_ticks = 0;
+    halo_world_sound(HALO_WAVE_EXPLODE_ROCKET, v->x, v->y + (1 << 16), v->z, HALO_WORLD_BLAST);
+    sim_effect(v->x, v->y + (1 << 16), v->z, HALO_ROCKET_FX);
+    {
+        fx floor_y = world_ground(v->x, v->z, v->y);
+        if (v->y - floor_y <= 78643) {
+            sim_effect_owned(HALO_SCORCH_FX, v->x, floor_y + 2048, v->z, -1, EFFECT_FLAG_PERSIST);
+        }
+    }
 #else
     v->wait = VEHICLE_RESPAWN;
-#endif
     sim_effect(v->x, v->y + (1 << 16), v->z, 1);
+#endif
     game.sfx_flags |= SFX_BOOM;
     for (s = 0; s < vehicles[v->kind].seats; s++) {
         int who = v->seat[s];
@@ -477,7 +502,9 @@ static void rocket_hog_shot(vehicle *v, int shooter)
     }
     mounted_direction(yaw, pitch, dir);
     v->cool = ++v->fired == HALO_HOG_ROUNDS ? HALO_HOG_CHAMBER : HALO_HOG_SHOT;
+    v->recoil_ticks = 3;
     if (shooter == link_player()) ++game.player_shots;
+    sim_effect(from[0], from[1], from[2], HALO_TANK_COAX_FX);
     halo_fire_sound(shooter, HALO_WAVE_VEHICLE_RWARTHOG_FIRE_0, from[0], from[1], from[2]);
     sim_launch(shooter, PROJ_HOG_ROCKET, from, dir, HALO_HOG_ROCKET_SPEED, HALO_HOG_ROCKET_DAMAGE,
                HALO_HOG_ROCKET_RADIUS, HALO_HOG_ROCKET_LIFE);
@@ -588,12 +615,15 @@ static void alien_shot(vehicle *v, int driver, const int32_t muzzle[3], int fuel
         const fx origin[3] = {v->x, from[1], v->z};
 
         if (!world_ray(origin, from, &hit)) {
-            if (fuel)
+            sim_effect(from[0], from[1], from[2], fuel ? HALO_CHARGED_IMPACT_FX : HALO_PR_IMPACT_FX);
+            if (fuel) {
+                v->recoil_ticks = 4;
                 sim_launch(driver, PROJ_BANSHEE_FUEL, from, dir, HALO_BANSHEE_FUEL_SPEED,
                            HALO_BANSHEE_FUEL_DAMAGE, HALO_BANSHEE_FUEL_RADIUS, 5 * TICK_HZ);
-            else
+            } else {
                 sim_launch(driver, PROJ_GHOST, from, dir, banshee ? HALO_BANSHEE_BOLT_SPEED : HALO_GHOST_BOLT_SPEED,
                            HALO_GHOST_BOLT_DAMAGE, 0, banshee ? HALO_BANSHEE_BOLT_LIFE : HALO_GHOST_BOLT_LIFE);
+            }
         }
     }
     if (driver == link_player()) ++game.player_shots;
@@ -803,8 +833,25 @@ static void warthog_gun(vehicle *v, int shooter, unsigned buttons)
     dir[2] = FX_MUL(vbe_sin_q16(yaw + 256), cp);
     kind = v->fired ? PROJ_WARTHOG : PROJ_WARTHOG_TRACE;
     if (++v->fired == HALO_WARTHOG_TRACE_EVERY) v->fired = 0;
-    if (!world_ray(pivot, from, &hit))
+    if (!world_ray(pivot, from, &hit)) {
         sim_launch(shooter, kind, from, dir, HALO_WARTHOG_BULLET_SPEED, HALO_WARTHOG_DAMAGE, 0, 2 * TICK_HZ);
+        if (kind == PROJ_WARTHOG_TRACE) {
+            fx tto[3] = {
+                from[0] + FX_MUL(dir[0], 24 * FX_ONE),
+                from[1] + FX_MUL(dir[1], 24 * FX_ONE),
+                from[2] + FX_MUL(dir[2], 24 * FX_ONE)
+            };
+            int32_t thit;
+
+            if (world_ray(from, tto, &thit)) {
+                tto[0] = from[0] + FX_MUL(tto[0] - from[0], thit);
+                tto[1] = from[1] + FX_MUL(tto[1] - from[1], thit);
+                tto[2] = from[2] + FX_MUL(tto[2] - from[2], thit);
+            }
+            sim_tracer(from, tto, TRACER_CHAINGUN, 4);
+            sim_effect(from[0], from[1], from[2], HALO_TANK_COAX_FX);
+        }
+    }
     if (shooter == link_player()) ++game.player_shots;
     halo_fire_sound(shooter, HALO_WAVE_VEHICLE_WARTHOG_FIRE_0, from[0], from[1], from[2]);
 }
@@ -838,9 +885,11 @@ static void turret_tick(vehicle *v, const vehicle_def *d, const actor_cmd *cmd)
         mounted_offset(base, muzzle, yaw, pitch, from);
         mounted_direction(yaw, pitch, dir);
         /* A barrel that crosses nearby geometry must not fire through it. */
-        if (!world_ray(base, from, &hit))
+        if (!world_ray(base, from, &hit)) {
+            sim_effect(from[0], from[1], from[2], HALO_PR_IMPACT_FX);
             sim_launch(shooter, PROJ_TURRET, from, dir, HALO_TURRET_BOLT_SPEED,
                        HALO_TURRET_BOLT_DAMAGE, 0, 5 * TICK_HZ);
+        }
         v->cool = ((v->fired % HALO_TURRET_ROF + 1) * TICK_HZ) / HALO_TURRET_ROF -
                   ((v->fired % HALO_TURRET_ROF) * TICK_HZ) / HALO_TURRET_ROF;
         if (++v->fired == 3 * HALO_TURRET_ROF) v->fired = 0;
@@ -892,9 +941,42 @@ static void scorpion_shot(vehicle *v, int driver, int coax)
         if (++v->fired == HALO_SCORPION_COAX_TRACE) v->fired = 0;
         sim_launch(driver, kind, from, dir, HALO_SCORPION_COAX_SPEED, HALO_SCORPION_COAX_DAMAGE,
                    0, HALO_SCORPION_COAX_LIFE);
+        if (kind == PROJ_TANK_COAX_TRACE) {
+            fx tto[3] = {
+                from[0] + FX_MUL(dir[0], 26 * FX_ONE),
+                from[1] + FX_MUL(dir[1], 26 * FX_ONE),
+                from[2] + FX_MUL(dir[2], 26 * FX_ONE)
+            };
+            int32_t thit;
+
+            if (world_ray(from, tto, &thit)) {
+                tto[0] = from[0] + FX_MUL(tto[0] - from[0], thit);
+                tto[1] = from[1] + FX_MUL(tto[1] - from[1], thit);
+                tto[2] = from[2] + FX_MUL(tto[2] - from[2], thit);
+            }
+            sim_tracer(from, tto, TRACER_CHAINGUN, 4);
+        }
     } else {
+        const fx kick = 3072;
+        fx tto[3] = {
+            from[0] + FX_MUL(dir[0], 5 * FX_ONE),
+            from[1] + FX_MUL(dir[1], 5 * FX_ONE),
+            from[2] + FX_MUL(dir[2], 5 * FX_ONE)
+        };
+        int32_t thit;
+
+        v->recoil_ticks = 8;
+        v->vx -= FX_MUL(sy, kick);
+        v->vz -= FX_MUL(cy, kick);
+        if (world_ray(from, tto, &thit)) {
+            tto[0] = from[0] + FX_MUL(tto[0] - from[0], thit);
+            tto[1] = from[1] + FX_MUL(tto[1] - from[1], thit);
+            tto[2] = from[2] + FX_MUL(tto[2] - from[2], thit);
+        }
+        sim_tracer(from, tto, TRACER_SNIPER, 4);
         sim_launch(driver, PROJ_TANK_SHELL, from, dir, HALO_SCORPION_SHELL_SPEED,
                    HALO_SCORPION_SHELL_DAMAGE, HALO_SCORPION_SHELL_RADIUS, HALO_SCORPION_SHELL_LIFE);
+        halo_world_sound(HALO_WAVE_VEHICLE_SCORPION_SUSPENSION, v->x, v->y, v->z, HALO_WORLD_IMPACT);
     }
     if (driver == link_player()) ++game.player_shots;
     halo_fire_sound(driver, coax ? HALO_WAVE_VEHICLE_SCORPION_FIRE_1 : HALO_WAVE_VEHICLE_SCORPION_FIRE_0,
@@ -910,7 +992,8 @@ static void scorpion_tick(int index, vehicle *v, const vehicle_def *d, const act
     int32_t turn = 0;
 
     if (v->cool) --v->cool;
-    if (driver == NO_ACTOR && !v->vx && !v->vy && !v->vz && !v->tread_speed && !v->tread_turn && rider == NO_ACTOR)
+    if (driver == NO_ACTOR && !v->vx && !v->vy && !v->vz && !v->tread_speed && !v->tread_turn &&
+        !v->recoil_ticks && rider == NO_ACTOR)
         return;
     if ((target > 0 && v->tread_speed < 0) || (target < 0 && v->tread_speed > 0)) target = 0;
     v->tread_speed = approach(v->tread_speed, target, target ? d->accel : HALO_SCORPION_DECEL);
@@ -1047,7 +1130,7 @@ static void vehicle_contact(int index, const vehicle *v, const vehicle_def *d, c
         fx t, hull[3], chest[3], hit;
 
         if (dot < 0) continue;
-        t = dot >= length2 ? FX_ONE : (fx)(((int64_t)dot * FX_ONE) / length2);
+        t = dot >= length2 ? FX_ONE : fx_ratio(dot, length2);
         hull[0] = before[0] + FX_MUL(step[0], t);
         hull[1] = before[1] + FX_MUL(step[1], t);
         hull[2] = before[2] + FX_MUL(step[2], t);
@@ -1079,6 +1162,7 @@ void vehicle_tick(const actor_cmd *cmds)
 #ifdef HALO_IMPORT
         vehicle_idle_return(v, d, respawn_ticks);
         if (!v->alive) continue;
+        if (v->recoil_ticks) --v->recoil_ticks;
         const fx before[3] = {v->x, v->y, v->z};
         if (v->kind == HALO_V_GUN_TURRET) {
             if (v->cool) --v->cool;

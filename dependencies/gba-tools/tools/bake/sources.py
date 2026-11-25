@@ -1,9 +1,9 @@
 """Where the owned, read-only source data lives.
 
-Nothing here is written to. The Xbox caches are the user's own disc extraction
-(staged by the sibling SNES lane); the tag layouts are Invader's JSON
-definitions (GPL-3.0 data, read at run time, never copied into this repo).
-Override with environment variables when the folders move:
+Nothing here is written to. The Xbox and PC caches are supplied locally from
+the user's own backups; the tag layouts are Invader's JSON definitions (GPL-3.0
+data, read at run time, never copied into this repo). Override with environment
+variables when the folders move:
 
   HCE_GBA_XBOX_MAPS      folder holding ui.map, beavercreek.map, ...
   HCE_GBA_INVADER_DEFS   invader/src/tag/hek/definition
@@ -21,11 +21,9 @@ def is_output_path(path):
     except ValueError:return False
     return bool(parts) and parts[0] in ('assets-local','build','private')
 if not is_output_path(OUT):raise ValueError('Bake output must remain in this project\'s ignored output folders')
-INPUTS = ROOT / 'assets-local' / 'inputs'
 
-# Installer settings (assets-local/installer.json, ignored; see installer/ and
-# docs/INSTALLER.md). Precedence: environment variable > installer.json > the
-# defaults under assets-local/inputs. HCE_GBA_INSTALLER_CONFIG names another file.
+# Installer settings (assets-local/installer.json, ignored).
+# Precedence: environment variable > installer.json > local repo defaults below.
 INSTALLER_CONFIG = Path(os.environ.get('HCE_GBA_INSTALLER_CONFIG', ROOT / 'assets-local' / 'installer.json'))
 
 
@@ -48,20 +46,17 @@ def _setting(env, key, default):
     return Path(default)
 
 
-XBOX_MAPS = _setting('HCE_GBA_XBOX_MAPS', 'xbox_maps',
-                     INPUTS / 'xbox/maps')
+XBOX_MAPS = _setting('HCE_GBA_XBOX_MAPS', 'xbox_maps', ROOT / 'assets-local' / 'xbox-maps')
 # PC multiplayer maps (fuel rod gun, flamethrower ...) as the user's own Invader-normalized
 # Xbox-v5 intermediates; retail PC v7 caches are not read directly.
-PC_V5_MAPS = _setting('HCE_GBA_PC_V5_MAPS', 'pc_v5_maps',
-                      INPUTS / 'pc-v5/maps')
-DEFINITIONS = _setting('HCE_GBA_INVADER_DEFS', 'invader_definitions',
-                       INPUTS / 'invader/src/tag/hek/definition')
+PC_V5_MAPS = _setting('HCE_GBA_PC_V5_MAPS', 'pc_v5_maps', ROOT / 'assets-local' / 'pc-v5-maps')
+DEFINITIONS = _setting('HCE_GBA_INVADER_DEFS', 'invader_definitions', ROOT / 'tools-local' / 'invader-defs')
 # Optional fallback for the six PC-only multiplayer map cards: the user's PC install's
 # extracted HEK UI tags (only used when PC_MAPS has no ui.map + bitmaps.map).
-PC_HEK_TAGS = _setting('HCE_GBA_PC_HEK_TAGS', 'pc_hek_tags', INPUTS / 'pc-tags')
+PC_HEK_TAGS = _setting('HCE_GBA_PC_HEK_TAGS', 'pc_hek_tags', ROOT / 'assets-local' / 'tags-pc-ui')
 # Retail PC v7 caches (optional): the fuel rod gun's sounds (audio/pcmap.py) and, from ui.map +
 # bitmaps.map, the six PC-only multiplayer map cards (pc_bitmap.py).
-PC_MAPS = _setting('HCE_GBA_PC_MAPS', 'pc_maps', XBOX_MAPS.parent.parent / 'pc' / 'maps')
+PC_MAPS = _setting('HCE_GBA_PC_MAPS', 'pc_maps', ROOT / 'assets-local' / 'pc-maps')
 PC_CAMPAIGN_MAPS = _setting('HCE_GBA_PC_CAMPAIGN_MAPS', 'pc_campaign_maps', PC_MAPS)
 
 

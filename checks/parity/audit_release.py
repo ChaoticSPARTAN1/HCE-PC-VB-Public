@@ -48,7 +48,7 @@ def arena_content(rom, arena_offset, arenas):
     for index, row in enumerate(arenas):
         relative, = struct.unpack_from("<I", rom, arena_offset + 8 + 4 * index)
         base = arena_offset + relative
-        magic, title, *fields = struct.unpack_from("<I24s23I", rom, base)
+        magic, title, *fields = struct.unpack_from("<I24s33I", rom, base)
         title = title.rstrip(b"\x00").decode("ascii")
         if magic != 0x414E5249 or title != row["title"].upper():
             raise ValueError(f"Arena header mismatch at index {index}: {title}")

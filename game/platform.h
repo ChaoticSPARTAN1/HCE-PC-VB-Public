@@ -48,12 +48,18 @@ void      plat_pad_buffer_enable(int enabled);
 void      plat_pad_history_mode(int local);
 int       plat_pad_history_lost(void);
 uint32_t  plat_pad_resync(void);
+#ifdef HALO_COOPERATIVE_RENDER
+int       plat_pad_next(uint32_t *pad);
+#endif
 uint32_t  plat_pad_trim(uint32_t now, uint32_t keep);
 uint32_t  plat_pad_tick(uint32_t clock, uint32_t fallback);
 uint32_t  plat_ticks(void);          /* free-running, 100us units */
 #ifdef HALO_IMPORT
 void      plat_music_timer(int on);
 void      plat_audio_play(const uint8_t *pcm, unsigned count, unsigned wave);
+void      plat_audio_loop(const uint8_t *pcm, unsigned count, unsigned wave);
+void      plat_audio_stop_wave(unsigned wave);
+int       plat_audio_looping(unsigned wave);
 void      plat_feedback_play(const uint8_t *pcm, unsigned count);
 int       plat_feedback_busy(void);
 void      plat_world_play(const uint8_t *pcm, unsigned count, unsigned gain);

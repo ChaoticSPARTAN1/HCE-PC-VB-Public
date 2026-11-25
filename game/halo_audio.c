@@ -13,6 +13,8 @@ static int pending_feedback = -1;
 static uint8_t announcements[4];
 static unsigned announcement_head, announcement_count;
 static int announcement_playing;
+static int last_announced_cue = -1;
+static uint32_t last_announced_tick;
 static int active_reload;
 static uint8_t weapon_sequence[4], sequence_head, sequence_count, sequence_playing;
 static uint8_t deferred_reload;
@@ -31,6 +33,10 @@ static world_sound world_pending[2];
 static int world_last = HALO_WORLD_IMPACT;
 enum { WORLD_QUEUE_TICKS = 3 };
 volatile uint32_t halo_world_audio_events, halo_last_world_wave;
+volatile uint32_t halo_audio_events;
+volatile uint32_t halo_last_wave;
+volatile uint32_t halo_feedback_events;
+volatile uint32_t halo_last_feedback_wave;
 
 static void queue(unsigned cue, int priority)
 {
@@ -51,7 +57,33 @@ static void queue_weapon_sequence(unsigned cue)
 void halo_queue_sound(unsigned cue)
 {
     if (cue == HALO_WAVE_FIRE_PLASMA_PISTOL_OVERCHARGE) queue_weapon_sequence(cue);
+    else if (cue == HALO_WAVE_PUMP_SHOTGUN) queue(cue, 2);
     else queue(cue, 1);
+}
+
+void halo_audio_loop_sound(unsigned cue)
+{
+    const uint32_t *sample = halo_effect_pcm[cue];
+
+    if (plat_audio_looping(cue)) return;
+    if (pending_cue == (int)HALO_WAVE_PLASMA_PISTOL_CHARGE_START ||
+        pending_cue == (int)cue) {
+        pending_cue = -1;
+        pending_priority = 0;
+    }
+    active_reload = 0;
+    plat_audio_loop(halo_combat_pcm + sample[0], sample[1], cue);
+    halo_last_wave = cue;
+    ++halo_audio_events;
+}
+
+void halo_audio_stop_sound(unsigned cue)
+{
+    if (pending_cue == (int)cue) {
+        pending_cue = -1;
+        pending_priority = 0;
+    }
+    plat_audio_stop_wave(cue);
 }
 
 void halo_feedback_sound(unsigned cue)
@@ -62,8 +94,17 @@ void halo_feedback_sound(unsigned cue)
 void halo_announce(unsigned cue)
 {
     if (announcement_count == sizeof announcements) return;
+    if (announcement_count > 0) {
+        unsigned last_idx = (announcement_head + announcement_count - 1u) % sizeof announcements;
+        if (announcements[last_idx] == (uint8_t)cue) return;
+    }
+    if (last_announced_cue == (int)cue && (game.tick - last_announced_tick) <= 10u) return;
+    if (announcement_playing && halo_last_feedback_wave == cue &&
+        (game.tick - last_announced_tick) <= 10u) return;
     announcements[(announcement_head + announcement_count) % sizeof announcements] = (uint8_t)cue;
     ++announcement_count;
+    last_announced_cue = (int)cue;
+    last_announced_tick = game.tick;
 }
 
 void halo_weapon_sound(int weapon, int action)
@@ -191,8 +232,9 @@ void halo_engine_update(int active)
         loop = halo_engine_pcm[v->kind];
         if (v->alive && loop[1]) {
             fx top = vehicle_top_speed(v);
-            fx speed = fx_dist2d(v->vx, v->vz);
-            unsigned fraction = top <= 0 || speed >= top ? 256 : (unsigned)(speed * 256 / top);
+            fx speed = v->kind == HALO_V_BANSHEE ? fx_dist3d(v->vx, v->vy, v->vz)
+                                                 : fx_dist2d(v->vx, v->vz);
+            unsigned fraction = top <= 0 ? 0u : speed >= top ? 256u : ((unsigned)speed * 256u) / (unsigned)top;
             pitch = loop[2] + ((loop[3] - loop[2]) * fraction >> 8);
             slot = (unsigned)me->vehicle + 1;
         }
@@ -205,11 +247,6 @@ void halo_engine_update(int active)
         plat_engine_pitch(pitch);
     }
 }
-
-volatile uint32_t halo_audio_events;
-volatile uint32_t halo_last_wave;
-volatile uint32_t halo_feedback_events;
-volatile uint32_t halo_last_feedback_wave;
 
 void audio_init(void)
 {
@@ -237,12 +274,16 @@ void audio_music(int on)
 {
     halo_flame_stop();
     halo_engine_update(0);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
     pending_feedback = -1;
     world_pending[0].weight = world_pending[1].weight = 0;
     world_last = HALO_WORLD_IMPACT;
     plat_world_play(0, 0, 0);
     announcement_head = announcement_count = 0;
     announcement_playing = 0;
+    last_announced_cue = -1;
+    last_announced_tick = 0;
     sequence_head = sequence_count = sequence_playing = 0;
     deferred_reload = 0;
     plat_feedback_play(0, 0);
@@ -268,6 +309,8 @@ void audio_tick(uint32_t events)
             pending_feedback = announcements[announcement_head];
             announcement_head = (announcement_head + 1) % sizeof announcements;
             --announcement_count;
+            last_announced_cue = pending_feedback;
+            last_announced_tick = game.tick;
         }
     } else {
         pending_feedback = -1;
@@ -307,7 +350,8 @@ void audio_tick(uint32_t events)
         priority = 2;
     }
     if (cue < 0 || (active_reload && priority < 2) ||
-        (active_reload && cue == HALO_WAVE_EMPTY)) return;
+        (active_reload && cue == HALO_WAVE_EMPTY) ||
+        (priority < 2 && plat_audio_looping(HALO_WAVE_PLASMA_PISTOL_CHARGE))) return;
     sample = halo_effect_pcm[cue];
     plat_audio_play(halo_combat_pcm + sample[0], sample[1], (unsigned)cue);
     active_reload = priority == 3;

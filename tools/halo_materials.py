@@ -2,11 +2,22 @@
 from collections import Counter
 import hashlib
 import math
+import re
 
 import numpy as np
 
 
 LUMA = (0.2126, 0.7152, 0.0722)
+_RADIOSITY_LIGHT_TOKENS = (
+    "light", "conelight", "glow", "flare", "overhead",
+    "bright blue", "bright yellow", "base_lights",
+)
+_RADIOSITY_HALO_RE = re.compile(r"(?:^|[\s_\\-])halo(?:$|[\s_\\-])")
+
+
+def _is_radiosity_light(name):
+    leaf = name.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    return any(token in leaf for token in _RADIOSITY_LIGHT_TOKENS) or bool(_RADIOSITY_HALO_RE.search(leaf))
 
 
 def _scalar(cache, tag, kind, field, fmt):
@@ -69,16 +80,31 @@ def _environment(cache, tag, images):
 
 
 def _transparent(cache, tag, images):
-    kind = {"sotr": "ShaderTransparentGeneric", "schi": "ShaderTransparentChicago"}[tag.group_name]
+    kind = {
+        "sotr": "ShaderTransparentGeneric",
+        "schi": "ShaderTransparentChicago",
+        "scex": "ShaderTransparentChicagoExtended",
+    }[tag.group_name]
     blend = _scalar(cache, tag, kind, "framebuffer blend function", "<H")
-    maps = cache.block(tag.address + cache.fields(kind)["maps"], kind + "Map", 16)
-    base = cache.dependency(maps[0] + cache.fields(kind + "Map")["map"]) if maps else None
+    if tag.group_name == "scex":
+        fields = cache.fields(kind)
+        map_kind = "ShaderTransparentChicagoMap"
+        maps = []
+        for slot in ("maps 4 stage", "4 stage maps", "maps 2 stage", "2 stage maps"):
+            if slot in fields:
+                maps = cache.block(tag.address + fields[slot], map_kind, 16)
+                if maps:
+                    break
+    else:
+        map_kind = kind + "Map"
+        maps = cache.block(tag.address + cache.fields(kind)["maps"], map_kind, 16)
+    base = cache.dependency(maps[0] + cache.fields(map_kind)["map"]) if maps else None
     pixels = _image(cache, base, images)
     if pixels is None:
         return dict(mode="invisible-emitter", inputs=[])
     colors = cache.value(tag.address, "Shader", "tint color", "<3f")
     diffuse = _luma(pixels[..., :3] * (colors if any(colors) else (1, 1, 1)))
-    if blend == 3 and not np.any(diffuse):
+    if blend == 3 and (not np.any(diffuse) or _is_radiosity_light(tag.name)):
         return dict(mode="invisible-emitter", inputs=[base])
     return dict(mode="additive" if blend == 3 else "translucent", diffuse=diffuse, base_tag=base,
                 opacity=pixels[..., 3], inputs=[base])
@@ -113,7 +139,7 @@ def read(cache, rows):
         tag = cache.tag(group, name)
         if group == "senv":
             material = _environment(cache, tag, images)
-        elif group in ("sotr", "schi"):
+        elif group in ("sotr", "schi", "scex"):
             material = _transparent(cache, tag, images)
         elif group == "swat":
             material = _water(cache, tag, images)

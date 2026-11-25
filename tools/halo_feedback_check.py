@@ -10,9 +10,12 @@ from halo_import import ROOT
 
 
 def check_feedback(session, elf, receipt, output, *, case="feedback"):
+    from halo_nav_bridge import find_host_gcc
     from verify_halo import check_effect_pcm, debug_addresses
 
-    compiler = shutil.which("gcc") or "C:/msys64/mingw64/bin/gcc.exe"
+    compiler = find_host_gcc()
+    if not compiler:
+        raise FileNotFoundError("Host GCC is required for feedback checks (set HCE_VB_HOST_GCC or add gcc to PATH)")
     fields = {
         "actors": "offsetof(game_state, actors)",
         "projectiles": "offsetof(game_state, proj)",
@@ -489,7 +492,7 @@ def check_camo(session, elf, receipt, output, stage, game, layout):
         gdb.stop()
         try:
             count = struct.unpack("<I", gdb.read(count_addr, 4))[0]
-            sprites = [struct.unpack("<I", gdb.read(boards + 32 * i + 20, 4))[0] for i in range(count)]
+            sprites = [struct.unpack("<I", gdb.read(boards + 36 * i + 20, 4))[0] for i in range(count)]
         finally:
             gdb.run()
         if art + 16 * camo not in sprites or count != (1 if depth < 0 else 24):

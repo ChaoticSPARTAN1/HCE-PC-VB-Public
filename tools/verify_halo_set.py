@@ -40,7 +40,7 @@ def verify(job, evidence, port):
                 run = subprocess.run(
                     [sys.executable, "-B", "-u", str(ROOT / "tools/verify_halo.py"),
                      "--manifest", str(manifest), "--map", key, *flags,
-                     "--port", str(port), "--evidence", str(folder)], cwd=ROOT,
+                     "--port", str(port + attempt * 200), "--evidence", str(folder)], cwd=ROOT,
                     stdout=log, stderr=subprocess.STDOUT, env=env, timeout=240)
         except subprocess.TimeoutExpired:
             continue
@@ -70,7 +70,7 @@ def main():
     parser.add_argument("--objectives", action="store_true", help="Also start each of the four objective modes on every playable map")
     parser.add_argument("--evidence", type=Path, help="Directory for reports and captures")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--port", type=int, default=54200)
+    parser.add_argument("--port", type=int, default=56200)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("Use at least one Lemur worker")
@@ -126,6 +126,8 @@ def main():
     except ValueError as exc:
         parser.error(str(exc))
     evidence.mkdir(parents=True, exist_ok=True)
+    for pack, key, check, _, _ in jobs:
+        confined_path(evidence, Path(pack) / key / check).mkdir(parents=True, exist_ok=True)
     results = {}
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         active = {pool.submit(verify, job, evidence, args.port + i): job for i, job in enumerate(jobs)}

@@ -1,0 +1,1554 @@
+{
+ "version": 1,
+ "values": [
+  {
+   "name": "quick wheel opens after",
+   "group": "interface",
+   "value": 0.133,
+   "unit": "s",
+   "source": "radial_input 0x08019658 in halo-ce-gba-quick-battle.elf; constants read from Thumb compares and src/radial.c"
+  },
+  {
+   "name": "quick wheel tap limit",
+   "group": "interface",
+   "value": 0.233,
+   "unit": "s",
+   "source": "radial_input 0x08019658 in halo-ce-gba-quick-battle.elf; constants read from Thumb compares and src/radial.c"
+  },
+  {
+   "name": "walk speed",
+   "group": "movement",
+   "value": 4.6,
+   "unit": "m/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crouch speed",
+   "group": "movement",
+   "value": 2.4,
+   "unit": "m/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "ground acceleration",
+   "group": "movement",
+   "value": 38.0,
+   "unit": "m/s2",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "air acceleration",
+   "group": "movement",
+   "value": 9.0,
+   "unit": "m/s2",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "ground friction",
+   "group": "movement",
+   "value": 12.0,
+   "unit": "1/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "gravity",
+   "group": "movement",
+   "value": 15.0,
+   "unit": "m/s2",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "jump speed",
+   "group": "movement",
+   "value": 5.9,
+   "unit": "m/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "eye height standing",
+   "group": "movement",
+   "value": 1.62,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "eye height crouched",
+   "group": "movement",
+   "value": 1.0,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "actor radius",
+   "group": "movement",
+   "value": 0.35,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "actor height",
+   "group": "movement",
+   "value": 1.8,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "step height",
+   "group": "movement",
+   "value": 0.45,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "safe fall",
+   "group": "movement",
+   "value": 7.0,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "field of view",
+   "group": "camera",
+   "value": 90,
+   "unit": "degrees",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "turn speed at sensitivity 5",
+   "group": "camera",
+   "value": 170.0,
+   "unit": "degrees/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "look speed at sensitivity 5",
+   "group": "camera",
+   "value": 110.0,
+   "unit": "degrees/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "pitch limit",
+   "group": "camera",
+   "value": 70.0,
+   "unit": "degrees",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "eye separation",
+   "group": "camera",
+   "value": 0.032,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "shield",
+   "group": "survival",
+   "value": 100,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "health",
+   "group": "survival",
+   "value": 100,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "shield recharge delay",
+   "group": "survival",
+   "value": 4.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "shield recharge rate",
+   "group": "survival",
+   "value": 40,
+   "unit": "points/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "overcharge bonus shield",
+   "group": "survival",
+   "value": 100,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "repair kit",
+   "group": "survival",
+   "value": 60,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "respawn delay",
+   "group": "survival",
+   "value": 3.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "spawn protection",
+   "group": "survival",
+   "value": 1.5,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "melee damage",
+   "group": "survival",
+   "value": 55,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "melee reach",
+   "group": "survival",
+   "value": 1.7,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "melee recovery",
+   "group": "survival",
+   "value": 0.6,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "grenade carry limit",
+   "group": "grenades",
+   "value": 3,
+   "unit": "each type",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "grenade throw speed",
+   "group": "grenades",
+   "value": 13.0,
+   "unit": "m/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "frag fuse",
+   "group": "grenades",
+   "value": 2.4,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "frag damage",
+   "group": "grenades",
+   "value": 95,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "frag radius",
+   "group": "grenades",
+   "value": 4.5,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "cling mine arm time",
+   "group": "grenades",
+   "value": 0.8,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "cling mine trigger radius",
+   "group": "grenades",
+   "value": 2.2,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "cling mine damage",
+   "group": "grenades",
+   "value": 120,
+   "unit": "points",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "cling mine radius",
+   "group": "grenades",
+   "value": 3.2,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "cling mine lifetime",
+   "group": "grenades",
+   "value": 20.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle heat per shot",
+   "group": "weapon behaviour",
+   "value": 7,
+   "unit": "percent",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle cooling",
+   "group": "weapon behaviour",
+   "value": 22,
+   "unit": "percent/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle overheat lockout",
+   "group": "weapon behaviour",
+   "value": 2.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin charge time",
+   "group": "weapon behaviour",
+   "value": 0.6,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm homing turn rate",
+   "group": "weapon behaviour",
+   "value": 120.0,
+   "unit": "degrees/s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "players per match",
+   "group": "match",
+   "value": 4,
+   "unit": "actors",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "tick rate",
+   "group": "match",
+   "value": 25,
+   "unit": "per second",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "pickup respawn",
+   "group": "match",
+   "value": 20.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "vehicle respawn",
+   "group": "match",
+   "value": 60.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "zone score interval",
+   "group": "match",
+   "value": 1.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "beacon return time",
+   "group": "match",
+   "value": 15.0,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot reaction, easy",
+   "group": "bots",
+   "value": 0.9,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot reaction, normal",
+   "group": "bots",
+   "value": 0.6,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot reaction, hard",
+   "group": "bots",
+   "value": 0.35,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot reaction, brutal",
+   "group": "bots",
+   "value": 0.2,
+   "unit": "s",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot aim error, easy",
+   "group": "bots",
+   "value": 11.0,
+   "unit": "degrees",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot aim error, normal",
+   "group": "bots",
+   "value": 7.0,
+   "unit": "degrees",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot aim error, hard",
+   "group": "bots",
+   "value": 4.0,
+   "unit": "degrees",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot aim error, brutal",
+   "group": "bots",
+   "value": 2.0,
+   "unit": "degrees",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "bot sight range",
+   "group": "bots",
+   "value": 45.0,
+   "unit": "m",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm kind",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm damage",
+   "group": "weapons",
+   "value": 22,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm shield_pct",
+   "group": "weapons",
+   "value": 100,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm shot_time",
+   "group": "weapons",
+   "value": 0.28,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm magazine",
+   "group": "weapons",
+   "value": 12,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm reserve",
+   "group": "weapons",
+   "value": 48,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm reload",
+   "group": "weapons",
+   "value": 1.4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm spread",
+   "group": "weapons",
+   "value": 0.7,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm range",
+   "group": "weapons",
+   "value": 60,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sidearm zoom",
+   "group": "weapons",
+   "value": 2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine kind",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine damage",
+   "group": "weapons",
+   "value": 11,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine shield_pct",
+   "group": "weapons",
+   "value": 100,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine shot_time",
+   "group": "weapons",
+   "value": 0.1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine magazine",
+   "group": "weapons",
+   "value": 36,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine reserve",
+   "group": "weapons",
+   "value": 144,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine reload",
+   "group": "weapons",
+   "value": 2.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine spread",
+   "group": "weapons",
+   "value": 2.4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine range",
+   "group": "weapons",
+   "value": 45,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "carbine zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot kind",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot damage",
+   "group": "weapons",
+   "value": 85,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot shield_pct",
+   "group": "weapons",
+   "value": 120,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot shot_time",
+   "group": "weapons",
+   "value": 0.72,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot magazine",
+   "group": "weapons",
+   "value": 5,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot reserve",
+   "group": "weapons",
+   "value": 20,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot reload",
+   "group": "weapons",
+   "value": 2.4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot spread",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot range",
+   "group": "weapons",
+   "value": 90,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "longshot zoom",
+   "group": "weapons",
+   "value": 4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher kind",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher damage",
+   "group": "weapons",
+   "value": 12,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher shield_pct",
+   "group": "weapons",
+   "value": 100,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher shot_time",
+   "group": "weapons",
+   "value": 0.84,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher magazine",
+   "group": "weapons",
+   "value": 6,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher reserve",
+   "group": "weapons",
+   "value": 24,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher reload",
+   "group": "weapons",
+   "value": 0.5,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher spread",
+   "group": "weapons",
+   "value": 6.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher pellets",
+   "group": "weapons",
+   "value": 9,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher range",
+   "group": "weapons",
+   "value": 14,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "breacher zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer kind",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer damage",
+   "group": "weapons",
+   "value": 150,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer shield_pct",
+   "group": "weapons",
+   "value": 100,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer shot_time",
+   "group": "weapons",
+   "value": 1.2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer magazine",
+   "group": "weapons",
+   "value": 2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer reserve",
+   "group": "weapons",
+   "value": 6,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer reload",
+   "group": "weapons",
+   "value": 3.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer spread",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer speed",
+   "group": "weapons",
+   "value": 26,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer splash",
+   "group": "weapons",
+   "value": 4.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer range",
+   "group": "weapons",
+   "value": 90,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "hammer zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber kind",
+   "group": "weapons",
+   "value": 2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber damage",
+   "group": "weapons",
+   "value": 110,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber shield_pct",
+   "group": "weapons",
+   "value": 100,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber shot_time",
+   "group": "weapons",
+   "value": 0.9,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber magazine",
+   "group": "weapons",
+   "value": 4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber reserve",
+   "group": "weapons",
+   "value": 12,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber reload",
+   "group": "weapons",
+   "value": 2.6,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber spread",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber speed",
+   "group": "weapons",
+   "value": 17,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber splash",
+   "group": "weapons",
+   "value": 3.6,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber range",
+   "group": "weapons",
+   "value": 60,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "lobber zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle kind",
+   "group": "weapons",
+   "value": 4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle damage",
+   "group": "weapons",
+   "value": 9,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle shield_pct",
+   "group": "weapons",
+   "value": 180,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle shot_time",
+   "group": "weapons",
+   "value": 0.12,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle magazine",
+   "group": "weapons",
+   "value": 40,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle reserve",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle reload",
+   "group": "weapons",
+   "value": 3.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle spread",
+   "group": "weapons",
+   "value": 1.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle range",
+   "group": "weapons",
+   "value": 32,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "arc rifle zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher kind",
+   "group": "weapons",
+   "value": 3,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher damage",
+   "group": "weapons",
+   "value": 7,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher shield_pct",
+   "group": "weapons",
+   "value": 140,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher shot_time",
+   "group": "weapons",
+   "value": 0.08,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher magazine",
+   "group": "weapons",
+   "value": 60,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher reserve",
+   "group": "weapons",
+   "value": 120,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher reload",
+   "group": "weapons",
+   "value": 3.2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher spread",
+   "group": "weapons",
+   "value": 8.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher range",
+   "group": "weapons",
+   "value": 9,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "scorcher zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin kind",
+   "group": "weapons",
+   "value": 5,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin damage",
+   "group": "weapons",
+   "value": 125,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin shield_pct",
+   "group": "weapons",
+   "value": 90,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin shot_time",
+   "group": "weapons",
+   "value": 1.4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin magazine",
+   "group": "weapons",
+   "value": 4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin reserve",
+   "group": "weapons",
+   "value": 12,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin reload",
+   "group": "weapons",
+   "value": 2.8,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin spread",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin speed",
+   "group": "weapons",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin splash",
+   "group": "weapons",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin range",
+   "group": "weapons",
+   "value": 90,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "railpin zoom",
+   "group": "weapons",
+   "value": 2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm kind",
+   "group": "weapons",
+   "value": 6,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm damage",
+   "group": "weapons",
+   "value": 34,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm shield_pct",
+   "group": "weapons",
+   "value": 100,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm shot_time",
+   "group": "weapons",
+   "value": 0.2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm magazine",
+   "group": "weapons",
+   "value": 12,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm reserve",
+   "group": "weapons",
+   "value": 24,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm reload",
+   "group": "weapons",
+   "value": 2.8,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm spread",
+   "group": "weapons",
+   "value": 3.5,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm pellets",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm speed",
+   "group": "weapons",
+   "value": 18,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm splash",
+   "group": "weapons",
+   "value": 1.6,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm range",
+   "group": "weapons",
+   "value": 55,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "swarm zoom",
+   "group": "weapons",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover seats",
+   "group": "vehicles",
+   "value": 2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover top_speed",
+   "group": "vehicles",
+   "value": 15.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover accel",
+   "group": "vehicles",
+   "value": 11.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover turn",
+   "group": "vehicles",
+   "value": 120,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover health",
+   "group": "vehicles",
+   "value": 400,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover flies",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover hover",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover radius",
+   "group": "vehicles",
+   "value": 1.5,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "rover gun",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer seats",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer top_speed",
+   "group": "vehicles",
+   "value": 19.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer accel",
+   "group": "vehicles",
+   "value": 15.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer turn",
+   "group": "vehicles",
+   "value": 170,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer health",
+   "group": "vehicles",
+   "value": 220,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer flies",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer hover",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer radius",
+   "group": "vehicles",
+   "value": 1.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "skimmer gun",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler seats",
+   "group": "vehicles",
+   "value": 2,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler top_speed",
+   "group": "vehicles",
+   "value": 8.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler accel",
+   "group": "vehicles",
+   "value": 6.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler turn",
+   "group": "vehicles",
+   "value": 70,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler health",
+   "group": "vehicles",
+   "value": 900,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler flies",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler hover",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler radius",
+   "group": "vehicles",
+   "value": 2.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "crawler gun",
+   "group": "vehicles",
+   "value": 4,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite seats",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite top_speed",
+   "group": "vehicles",
+   "value": 17.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite accel",
+   "group": "vehicles",
+   "value": 10.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite turn",
+   "group": "vehicles",
+   "value": 130,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite health",
+   "group": "vehicles",
+   "value": 260,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite flies",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite hover",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite radius",
+   "group": "vehicles",
+   "value": 1.3,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "kite gun",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry seats",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry top_speed",
+   "group": "vehicles",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry accel",
+   "group": "vehicles",
+   "value": 0.0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry turn",
+   "group": "vehicles",
+   "value": 110,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry health",
+   "group": "vehicles",
+   "value": 350,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry flies",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry hover",
+   "group": "vehicles",
+   "value": 0,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry radius",
+   "group": "vehicles",
+   "value": 0.8,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "sentry gun",
+   "group": "vehicles",
+   "value": 1,
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "left pad up/down",
+   "group": "controls",
+   "value": "walk forward and back",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "left pad left/right",
+   "group": "controls",
+   "value": "strafe",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "right pad left/right",
+   "group": "controls",
+   "value": "turn",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "right pad up/down",
+   "group": "controls",
+   "value": "look up and down",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "right trigger",
+   "group": "controls",
+   "value": "fire",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "left trigger",
+   "group": "controls",
+   "value": "throw grenade",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "A",
+   "group": "controls",
+   "value": "jump",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "B",
+   "group": "controls",
+   "value": "reload, or take the nearby item, or enter a vehicle",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "Select, tapped",
+   "group": "controls",
+   "value": "swap weapons",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "Select, held",
+   "group": "controls",
+   "value": "open the quick wheel; left pad points, release to act",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "Start",
+   "group": "controls",
+   "value": "pause",
+   "source": "Ironlight design, tuned for this game"
+  },
+  {
+   "name": "A + B together",
+   "group": "controls",
+   "value": "melee",
+   "source": "Ironlight design, tuned for this game"
+  }
+ ]
+}

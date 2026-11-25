@@ -45,6 +45,14 @@ void plat_flip(void)
 
 void plat_vsu_write(uint32_t reg, uint32_t value) { (void)reg; (void)value; }
 void plat_wave_write(uint32_t table, const uint8_t *samples) { (void)table; (void)samples; }
+#ifdef HALO_IMPORT
+void plat_audio_loop(const uint8_t *pcm, unsigned count, unsigned wave)
+{
+    (void)pcm; (void)count; (void)wave;
+}
+void plat_audio_stop_wave(unsigned wave) { (void)wave; }
+int plat_audio_looping(unsigned wave) { (void)wave; return 0; }
+#endif
 void plat_link_reset(void) {}
 int plat_link_exchange(uint8_t out, uint8_t *in, int host, unsigned wait_ticks)
 {

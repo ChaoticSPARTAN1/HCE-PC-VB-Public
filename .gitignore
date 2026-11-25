@@ -21,13 +21,55 @@ HANDOFF-*.txt
 .github-account.local.txt
 __pycache__/
 *.pyc
+
+# Local status reports & rendered media (never commit)
+*.html
+*.mp4
+*.avi
+*.mkv
+*.mov
+*.gif
+*.gray
+*.s16
+
+# Retail game backups, ROM images, artwork labels, and extracted media (never commit)
 *.vb
 *.vboy
 *.rom
+*.gba
 *.map
 *.bwr
 *.iso
 *.xiso
+*.xbe
+*.wav
+*.ogg
+*.mp3
+*.pcm
+*.bin
+*.png
+*.bmp
+*.dds
+*.tga
+*.blend
 *.zip
+*.7z
+
+# Compiled objects and host binaries
+*.elf
+*.o
+*.a
+*.dll
+*.exe
+*.so
+*.dylib
+
+# Secrets, credentials, and private keys
 .env
 .env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*
+*secret*

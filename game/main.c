@@ -19,6 +19,9 @@ enum { LOCAL_CATCHUP_LIMIT = 5 * CLOCK_HZ / 2, LOCAL_CLOCK_STALL = 3 * CLOCK_HZ 
 #endif
 
 static uint8_t mode;
+#ifdef HALO_COOPERATIVE_RENDER
+static uint8_t pause_trigger_released;
+#endif
 static uint8_t wheel_open, wheel_choice, select_held, wheel_moved, wheel_swallow;
 #ifndef HALO_IMPORT
 static uint16_t over_wait;
@@ -41,9 +44,15 @@ static uint8_t result_ready, result_leave;
 static void enter_pause(void)
 {
     mode = MODE_PAUSE;
+#ifdef HALO_COOPERATIVE_RENDER
+    if (!link_active())
+        pause_trigger_released = (game.actors[0].last_buttons & CMD_FIRE) && !(pad_last & PAD_R);
+#endif
 #ifdef HALO_IMPORT
     halo_flame_stop();
     halo_engine_update(0);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
     menu_pause_begin();
     pause_action = MENU_STAY;
 #endif
@@ -199,6 +208,69 @@ static void local_input_rebase(uint32_t pad, unsigned history_flags)
 }
 #endif
 
+#ifdef HALO_COOPERATIVE_RENDER
+static int run_match_tick(const actor_cmd *cmds)
+{
+    uint32_t shots = game.player_shots;
+
+    sim_tick(cmds);
+    view_capture_actor_shots();
+    hud_tracker_tick(link_player());
+    halo_engine_update(!game.over);
+    if (game.player_shots != shots) {
+        const actor *me = &game.actors[link_player()];
+
+        if (game.player_projectile == PROJ_OVERCHARGE) charge_flash_pending = 1;
+        else if (me->vehicle < 0 || vehicle_has_personal_weapon(me))
+            flash_weapon_pending = me->weapon[me->slot];
+    }
+    audio_tick(game.sfx_flags);
+    game.sfx_flags = 0;
+    if (!game.over) return 1;
+    mode = MODE_OVER;
+    halo_flame_stop();
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+    halo_announce(HALO_WAVE_GAME_OVER);
+    tick_debt = 0;
+    return 0;
+}
+
+static uint8_t coop_frame_pending;
+volatile uint32_t coop_presented_tick, coop_render_tick_count, coop_last_tick_delay;
+volatile uint32_t coop_render_start_tick, coop_audio_schedule_clock, coop_max_tick_delay;
+volatile uint32_t coop_skip; /* Test control for a same-source no-pump comparison. */
+
+static void local_render_checkpoint(void)
+{
+    actor_cmd cmds[MAX_ACTORS] = {{0}};
+    extern volatile uint32_t halo_audio_events;
+    uint32_t now, elapsed, due, pad, audio;
+
+    if (mode != MODE_MATCH) return;
+    now = plat_ticks();
+    elapsed = (now - last_tick_time) & 0xffffu;
+    if (elapsed + tick_debt < TICK_INTERVAL ||
+        elapsed + tick_debt > LOCAL_CATCHUP_LIMIT || plat_pad_history_lost()) return;
+    pad = plat_pad();
+    if (plat_pad_history_lost()) return;
+    tick_debt += elapsed - TICK_INTERVAL;
+    last_tick_time = now;
+    due = now - tick_debt;
+    input_command(plat_pad_tick(due, pad), &cmds[0]);
+    if (mode != MODE_MATCH) {
+        tick_debt = 0;
+        return;
+    }
+    coop_last_tick_delay = (plat_ticks() - due) & 0xffffu;
+    if (coop_last_tick_delay > coop_max_tick_delay) coop_max_tick_delay = coop_last_tick_delay;
+    ++coop_render_tick_count;
+    audio = halo_audio_events;
+    run_match_tick(cmds);
+    if (halo_audio_events != audio) coop_audio_schedule_clock = plat_ticks();
+}
+#endif
+
 static void draw_match(void)
 {
     uint32_t *left = plat_left();
@@ -223,6 +295,17 @@ static void draw_match(void)
 #endif
 
     plat_wait_clear();
+#ifdef HALO_COOPERATIVE_RENDER
+    if (mode == MODE_MATCH && !link_active() && (profile.quality & VIDEO_DURING_DRAW_SIM)) {
+        coop_render_start_tick = game.tick;
+        coop_frame_pending = 1;
+        if (!coop_skip) vbe_set_render_checkpoint(local_render_checkpoint);
+        hud_draw_local_frame(player, left, right, depth, visor_depth, charge_flash,
+                             scores_held, wheel_open, wheel_choice);
+        vbe_set_render_checkpoint(0);
+        return;
+    }
+#endif
     view_draw(player, left, right);
     hud_draw(player, left, depth, visor_depth, charge_flash);
     hud_draw(player, right, -depth, -visor_depth, charge_flash);
@@ -341,6 +424,12 @@ static void present_frame(uint32_t start, uint32_t render_start)
 #endif
     total = (end - start) & 0xFFFFu;
     render = (end - render_start) & 0xFFFFu;
+#ifdef HALO_COOPERATIVE_RENDER
+    if (coop_frame_pending) {
+        coop_presented_tick = coop_render_start_tick;
+        coop_frame_pending = 0;
+    }
+#endif
     bucket = total / 100;
     status_block.last_ticks = total;
     status_block.render_ticks = render;
@@ -475,6 +564,44 @@ static void linked_results(unsigned action, uint32_t pad, uint32_t now)
 }
 #endif
 
+#ifdef HALO_COOPERATIVE_RENDER
+static int buffer_local_pause(void)
+{
+    return mode == MODE_PAUSE && !link_active();
+}
+
+static void observe_paused_pad(uint32_t pad)
+{
+    if (pad_last & ~pad & PAD_R) pause_trigger_released = 1;
+    pad_last = pad;
+}
+
+static int local_pause_input(uint32_t *pad)
+{
+#ifdef __v810__
+    uint32_t event;
+    int action = MENU_STAY;
+
+    if (plat_pad_history_lost()) {
+        pause_trigger_released = 1;
+        *pad = pad_last = plat_pad_resync();
+        return MENU_STAY;
+    }
+    while (action == MENU_STAY && plat_pad_next(&event)) {
+        uint32_t pressed = event & ~pad_last;
+
+        observe_paused_pad(event);
+        if (pressed) action = menu_pause_tick(pressed);
+    }
+    return action;
+#else
+    uint32_t pressed = *pad & ~pad_last;
+    observe_paused_pad(*pad);
+    return menu_pause_tick(pressed);
+#endif
+}
+#endif
+
 /* Runs one displayed frame. Returns 0 once a test wants to stop. */
 void game_frame(void)
 {
@@ -482,7 +609,11 @@ void game_frame(void)
 #ifdef HALO_IMPORT
     plat_pad_history_mode(!link_active());
 #endif
+#ifdef HALO_COOPERATIVE_RENDER
+    plat_pad_buffer_enable(mode == MODE_MATCH || buffer_local_pause());
+#else
     plat_pad_buffer_enable(mode == MODE_MATCH);
+#endif
     uint32_t pad = plat_pad();
     uint32_t now = start;
     uint32_t held_pad = pad & pad_last;
@@ -553,9 +684,19 @@ void game_frame(void)
         return;
     }
     if (mode == MODE_PAUSE) {
-        int action = menu_pause_tick(pad & ~pad_last);
-
-        pad_last = pad;
+        int action;
+#ifdef HALO_COOPERATIVE_RENDER
+        if (buffer_local_pause()) {
+            action = local_pause_input(&pad);
+#ifndef __v810__
+            pad_last = pad;
+#endif
+        } else
+#endif
+        {
+            action = menu_pause_tick(pad & ~pad_last);
+            pad_last = pad;
+        }
         if (action != MENU_STAY) pause_action = (uint8_t)action;
         audio_tick(game.sfx_flags);
         game.sfx_flags = 0;
@@ -564,6 +705,19 @@ void game_frame(void)
             return;
         }
         if (!link_active() && pause_action == MENU_RESUME) {
+#ifdef HALO_COOPERATIVE_RENDER
+#ifdef __v810__
+            uint32_t event;
+            while (plat_pad_next(&event)) observe_paused_pad(event);
+            if (plat_pad_history_lost()) pause_trigger_released = 1;
+#endif
+            pad = plat_pad_resync();
+            observe_paused_pad(pad);
+            /* Preserve already-committed visual release and held charge. */
+            if (pause_trigger_released) game.actors[0].charge = 0;
+            local_input_rebase(pad, 2);
+            now = plat_ticks();
+#endif
             mode = MODE_MATCH;
             pause_action = MENU_STAY;
             last_tick_time = now;
@@ -659,6 +813,9 @@ void game_frame(void)
                 continue;
             }
         }
+#ifdef HALO_COOPERATIVE_RENDER
+        if (mode == MODE_MATCH && !run_match_tick(cmds)) return;
+#else
         if (mode == MODE_MATCH) {
 #ifdef HALO_IMPORT
             uint32_t shots = game.player_shots;
@@ -683,6 +840,8 @@ void game_frame(void)
                 mode = MODE_OVER;
 #ifdef HALO_IMPORT
                 halo_flame_stop();
+                halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+                halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
                 halo_announce(HALO_WAVE_GAME_OVER);
                 tick_debt = 0;
                 return;
@@ -707,19 +866,33 @@ void game_frame(void)
             return;
 #endif
         }
+#endif
     }
 #ifdef HALO_IMPORT
     if (mode == MODE_OVER) return;
 #endif
     render_start = plat_ticks();
+#ifdef HALO_COOPERATIVE_RENDER
+    plat_pad_buffer_enable(mode == MODE_MATCH || buffer_local_pause());
+#else
     plat_pad_buffer_enable(mode == MODE_MATCH);
+#endif
     draw_match();
+#ifdef HALO_COOPERATIVE_RENDER
+    if (mode == MODE_OVER) {
+        coop_frame_pending = 0;
+        return;
+    }
+#endif
     present_frame(start, render_start);
 }
 
 void game_init(void)
 {
     plat_init();
+#ifdef HALO_IMPORT
+    vbe_set_shield_noise(halo_shield_noise);
+#endif
     audio_init();
     menu_init();
     audio_music(profile.music);

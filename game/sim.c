@@ -90,6 +90,121 @@ static void forward_of(const actor *a, fx dir[3])
     dir[2] = FX_MUL(vbe_sin_q16(yaw + 256), cp);
 }
 
+static void eye_of(const actor *a, fx at[3]);
+
+#ifdef HALO_IMPORT
+static void cancel_charge(actor *a)
+{
+    if (a->charge && a == &game.actors[link_player()]) {
+        halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+        halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+    }
+    a->charge = 0;
+}
+
+void sim_effect_owned(int kind, fx x, fx y, fx z, int owner, uint8_t flags)
+{
+    int i, slot = -1, oldest = -1, oldest_persist = -1, persist_count = 0;
+
+    if (owner >= 0 && owner < MAX_ACTORS) {
+        const actor *oa = &game.actors[owner];
+        fx origin[3], dst[3] = { x, y, z };
+        int32_t t;
+
+        if (flags & (EFFECT_FLAG_BLOOD | EFFECT_FLAG_SHIELD)) {
+            origin[0] = oa->x;
+            origin[1] = oa->y + (oa->crouched ? 39322 : 58982);
+            origin[2] = oa->z;
+        } else {
+            eye_of(oa, origin);
+        }
+        if (world_ray(origin, dst, &t)) {
+            fx frac = t > 1024 ? t - 1024 : 0;
+
+            x = origin[0] + FX_MUL(dst[0] - origin[0], frac);
+            y = origin[1] + FX_MUL(dst[1] - origin[1], frac);
+            z = origin[2] + FX_MUL(dst[2] - origin[2], frac);
+        }
+    }
+    {
+        fx floor_y = world_ground(x, z, y);
+
+        if (floor_y > y && floor_y - y < FX_ONE / 4) {
+            y = floor_y + 4096;
+        }
+    }
+    for (i = 0; i < MAX_EFFECTS; i++) {
+        const effect *e = &game.effects[i];
+
+        if (e->age == 0) {
+            if (slot < 0) slot = i;
+            continue;
+        }
+        if (e->flags & EFFECT_FLAG_PERSIST) {
+            ++persist_count;
+            if (oldest_persist < 0 || e->age > game.effects[oldest_persist].age) {
+                oldest_persist = i;
+            }
+        } else if (oldest < 0 || e->age > game.effects[oldest].age) {
+            oldest = i;
+        }
+    }
+    if (flags & EFFECT_FLAG_PERSIST) {
+        if (persist_count >= 8) {
+            slot = oldest_persist;
+        } else if (slot < 0) {
+            if (oldest_persist >= 0) slot = oldest_persist;
+            else return;
+        }
+    } else if (slot < 0) {
+        slot = oldest >= 0 ? oldest : oldest_persist;
+        if (slot < 0) slot = 0;
+    }
+    game.effects[slot].x = x;
+    game.effects[slot].y = y;
+    game.effects[slot].z = z;
+    game.effects[slot].kind = (uint8_t)kind;
+    game.effects[slot].age = 1;
+    game.effects[slot].owner = (int8_t)owner;
+    game.effects[slot].flags = flags;
+}
+
+halo_tracer halo_tracers[MAX_TRACERS];
+uint8_t halo_streak_kind;
+uint8_t halo_streak_ticks;
+
+void sim_tracer(const fx from[3], const fx to[3], uint8_t kind, uint8_t max_age)
+{
+    int i, slot = -1, oldest = 0;
+
+    if (!kind || !max_age) return;
+    for (i = 0; i < MAX_TRACERS; ++i) {
+        if (halo_tracers[i].kind == TRACER_NONE) {
+            slot = i;
+            break;
+        }
+        if (halo_tracers[i].age > halo_tracers[oldest].age) {
+            oldest = i;
+        }
+    }
+    if (slot < 0) slot = oldest;
+    halo_tracers[slot].x0 = from[0];
+    halo_tracers[slot].y0 = from[1];
+    halo_tracers[slot].z0 = from[2];
+    halo_tracers[slot].x1 = to[0];
+    halo_tracers[slot].y1 = to[1];
+    halo_tracers[slot].z1 = to[2];
+    halo_tracers[slot].kind = kind;
+    halo_tracers[slot].age = 1;
+    halo_tracers[slot].max_age = max_age;
+    halo_tracers[slot].pad = 0;
+}
+
+void sim_effect(fx x, fx y, fx z, int kind)
+{
+    sim_effect_owned(kind, x, y, z, -1, 0);
+}
+#else
 void sim_effect(fx x, fx y, fx z, int kind)
 {
     int i, oldest = 0;
@@ -109,6 +224,7 @@ void sim_effect(fx x, fx y, fx z, int kind)
     game.effects[oldest].kind = (uint8_t)kind;
     game.effects[oldest].age = 1;
 }
+#endif
 
 static void drop_beacon(actor *a, int index)
 {
@@ -147,11 +263,11 @@ static void record_enemy_kill(int attacker)
     game.multi_kills[attacker] = (uint8_t)multi;
     game.killing_spree[attacker] = (uint8_t)spree;
     if (attacker != link_player()) return;
-    if (multi == 2) cue = HALO_WAVE_ANN_DOUBLE_KILL;
-    else if (multi == 3) cue = HALO_WAVE_ANN_TRIPLE_KILL;
-    else if (multi == 4) cue = HALO_WAVE_ANN_KILLTACULAR;
-    else if (spree == 5) cue = HALO_WAVE_ANN_KILLING_SPREE;
-    else if (spree == 10) cue = HALO_WAVE_ANN_RUNNING_RIOT;
+    if (multi == 2) { cue = HALO_WAVE_ANN_DOUBLE_KILL; halo_streak_kind = 1; halo_streak_ticks = 55; }
+    else if (multi == 3) { cue = HALO_WAVE_ANN_TRIPLE_KILL; halo_streak_kind = 2; halo_streak_ticks = 60; }
+    else if (multi == 4) { cue = HALO_WAVE_ANN_KILLTACULAR; halo_streak_kind = 3; halo_streak_ticks = 65; }
+    else if (spree == 5) { cue = HALO_WAVE_ANN_KILLING_SPREE; halo_streak_kind = 4; halo_streak_ticks = 60; }
+    else if (spree == 10) { cue = HALO_WAVE_ANN_RUNNING_RIOT; halo_streak_kind = 5; halo_streak_ticks = 65; }
     if (cue >= 0) halo_announce((unsigned)cue);
 }
 #endif
@@ -169,7 +285,18 @@ static void kill_actor(int victim, int attacker)
     game.sfx_flags |= SFX_DEATH;
 #ifdef HALO_IMPORT
     game.killing_spree[victim] = 0;
-    if (victim == link_player()) halo_feedback_sound(HALO_WAVE_DEATH);
+    cancel_charge(a);
+    a->sniper_bolt = a->recoil_ticks = a->shell_bump_ticks = a->shotgun_pump_pending = 0;
+    a->shield_fx_ticks = a->shield_fx_kind = 0;
+    if (victim == link_player()) {
+        static const uint8_t death_waves[5] = {
+            HALO_WAVE_DEATH_0, HALO_WAVE_DEATH_1, HALO_WAVE_DEATH_2,
+            HALO_WAVE_DEATH_3, HALO_WAVE_DEATH_4
+        };
+        unsigned idx = a->deaths > 0 ? (unsigned)(a->deaths - 1) % 5u : 0u;
+
+        halo_feedback_sound(death_waves[idx]);
+    }
     game.last_death_victim = (uint8_t)victim;
     game.last_death_attacker = (int8_t)attacker;
     game.last_death_tick = game.tick;
@@ -274,25 +401,78 @@ static void damage_actor(int victim, int attacker, int amount, int shield_pct, u
     a->shield_wait = SHIELD_DELAY;
     a->hurt_flash = 4;
     game.sfx_flags |= SFX_HURT;
-    if (a->shield > 0) {
-        int32_t hit = dmg * shield_pct / 100;
-
+    {
 #ifdef HALO_IMPORT
-        if (hit > 0 && victim == link_player()) {
-            halo_feedback_sound(hit >= a->shield ? HALO_WAVE_SHIELD_DOWN : HALO_WAVE_SHIELD_HIT);
+        int16_t shield_before = a->shield;
+        fx hx = a->x, hy = a->y + (a->crouched ? 39322 : 58982), hz = a->z;
+
+        if (a->damage_yaw >= 0) {
+            hx += FX_MUL(vbe_sin_q16(a->damage_yaw), ACTOR_RADIUS);
+            hz += FX_MUL(vbe_sin_q16(a->damage_yaw + 256), ACTOR_RADIUS);
         }
 #endif
-        if (hit <= a->shield) {
-            a->shield = (int16_t)(a->shield - hit);
-            return;
+        if (a->shield > 0) {
+            int32_t hit = dmg * shield_pct / 100;
+
+            if (hit <= a->shield) {
+                a->shield = (int16_t)(a->shield - hit);
+                dmg = 0;
+            } else {
+                dmg = (hit - a->shield) * 100 / shield_pct;
+                a->shield = 0;
+            }
+#ifdef HALO_IMPORT
+            if (hit > 0) {
+                int popped = a->shield <= 0;
+                int sparks = popped ? 4 : 1;
+
+                a->shield_fx_ticks = (uint8_t)(popped ? 18 : 10);
+                a->shield_fx_kind = (uint8_t)(popped ? 2 : 1);
+                if (victim == link_player()) {
+                    a->visor_flash_ticks = (uint8_t)(popped ? 8 : 4);
+                    a->visor_flash_kind = (uint8_t)(popped ? 2 : 1);
+                    halo_feedback_sound(popped ? HALO_WAVE_SHIELD_DOWN : HALO_WAVE_SHIELD_HIT);
+                    if (a->shield > 0 && a->shield < (SHIELD_MAX * 16) / 4 && !a->shield_low_cool) {
+                        halo_queue_sound(HALO_WAVE_SHIELD_LOW);
+                        a->shield_low_cool = 25;
+                    }
+                }
+                for (int s = 0; s < sparks; ++s) {
+                    fx jx = (fx)(game_rand() % 19661u) - 9830;
+                    fx jy = (fx)(game_rand() % 19661u) - 9830;
+                    fx jz = (fx)(game_rand() % 19661u) - 9830;
+
+                    sim_effect_owned(HALO_SHIELD_SPARK_FX, hx + jx, hy + jy, hz + jz,
+                                     victim, EFFECT_FLAG_SHIELD);
+                }
+            }
+#endif
+            if (dmg <= 0) {
+                return;
+            }
         }
-        dmg = (hit - a->shield) * 100 / shield_pct;
-        a->shield = 0;
-    }
-    if (dmg >= a->health) {
-        kill_actor(victim, attacker);
-    } else {
-        a->health = (int16_t)(a->health - dmg);
+#ifdef HALO_IMPORT
+        if (dmg > 0) {
+            for (int d = 0; d < 3; ++d) {
+                fx jx = (fx)(game_rand() % 19661u) - 9830;
+                fx jy = (fx)(game_rand() % 19661u) - 9830;
+                fx jz = (fx)(game_rand() % 19661u) - 9830;
+
+                sim_effect_owned(HALO_BLOOD_SPRAY_FX, hx + jx, hy + jy, hz + jz,
+                                 victim, EFFECT_FLAG_BLOOD);
+            }
+            if (victim == link_player() && dmg < a->health && shield_before <= 0) {
+                halo_feedback_sound(HALO_WAVE_HIT_FLESH);
+            } else {
+                halo_world_sound(HALO_WAVE_HIT_FLESH, hx, hy, hz, HALO_WORLD_IMPACT);
+            }
+        }
+#endif
+        if (dmg >= a->health) {
+            kill_actor(victim, attacker);
+        } else {
+            a->health = (int16_t)(a->health - dmg);
+        }
     }
 }
 
@@ -343,9 +523,10 @@ static void sim_splash(fx x, fx y, fx z, fx radius, int damage, int attacker, in
 }
 
 /* Nearest enemy along a ray, out to a limit. Returns the actor or -1. */
-static int ray_actor(int shooter, const fx from[3], const fx dir[3], fx limit, fx *along_out)
+static int ray_actor(int shooter, const fx from[3], const fx dir[3], fx limit, fx *along_out,
+                     int *headshot_out)
 {
-    int best = -1, i;
+    int best = -1, best_head = 0, i;
     fx best_along = limit;
     fx radius = HIT_RADIUS + game.setup.aim_assist * 5000;
 
@@ -356,8 +537,11 @@ static int ray_actor(int shooter, const fx from[3], const fx dir[3], fx limit, f
         if (i == shooter || !a->alive) {
             continue;
         }
+        fx mid_y = a->crouched ? 42000 : 58982;
+        fx half_h = a->crouched ? 42000 : 58000;
+
         vx = a->x - from[0];
-        vy = a->y + 58982 - from[1];   /* chest height */
+        vy = a->y + mid_y - from[1];   /* chest height */
         vz = a->z - from[2];
         along = FX_MUL(vx, dir[0]) + FX_MUL(vy, dir[1]) + FX_MUL(vz, dir[2]);
         if (along <= 0 || along >= best_along) {
@@ -366,12 +550,19 @@ static int ray_actor(int shooter, const fx from[3], const fx dir[3], fx limit, f
         px = vx - FX_MUL(dir[0], along);
         py = vy - FX_MUL(dir[1], along);
         pz = vz - FX_MUL(dir[2], along);
-        if (fx_dist2d(px, pz) < radius && py > -(58000) && py < 58000) {
+        if (fx_dist2d(px, pz) < radius && py > -half_h && py < half_h) {
+            fx hit_y = from[1] + FX_MUL(dir[1], along);
+            fx head_y = a->y + (a->crouched ? 62000 : 92000);
+
             best = i;
             best_along = along;
+            best_head = hit_y > head_y;
         }
     }
     *along_out = best_along;
+    if (headshot_out) {
+        *headshot_out = best_head;
+    }
     return best;
 }
 
@@ -424,7 +615,9 @@ void sim_hitscan(int shooter, const fx from[3], const fx aim[3], const weapon_de
 #endif
         limit = FX_MUL(w->range, t);
     }
-    hit = ray_actor(shooter, from, dir, limit, &along);
+    int headshot = 0;
+
+    hit = ray_actor(shooter, from, dir, limit, &along, &headshot);
     game.shots_fired++;
     if (hit >= 0) {
         fx x = from[0] + FX_MUL(dir[0], along);
@@ -436,10 +629,26 @@ void sim_hitscan(int shooter, const fx from[3], const fx aim[3], const weapon_de
             game.actors[attacker].hit_marker = 3;
         }
 #ifdef HALO_IMPORT
-        halo_projectile_sound(w - weapons, game.actors[hit].shield > 0 ? HALO_SOUND_SHIELD : HALO_SOUND_ARMOR,
-                              x, y, z);
-        damage_actor(hit, attacker, w->damage, w->shield_pct, halo_weapon_rules[w - weapons].camo_hit);
+        {
+            int weapon_id = (int)(w - weapons);
+            int dmg = w->damage;
+            int spct = w->shield_pct;
+            int allow_headshot = attacker < game.setup.humans || game.setup.difficulty >= 2;
+
+            if (headshot && allow_headshot) {
+                if (weapon_id == HALO_W_SNIPER_RIFLE) {
+                    dmg = 250;
+                    spct = 100;
+                } else if (weapon_id == HALO_W_PISTOL && game.actors[hit].shield <= 0) {
+                    dmg = HEALTH_MAX + 50;
+                }
+            }
+            halo_projectile_sound(weapon_id, game.actors[hit].shield > 0 ? HALO_SOUND_SHIELD : HALO_SOUND_ARMOR,
+                                  x, y, z);
+            damage_actor(hit, attacker, dmg, spct, halo_weapon_rules[weapon_id].camo_hit);
+        }
 #else
+        (void)headshot;
         sim_damage(hit, attacker, w->damage, w->shield_pct);
 #endif
         sim_effect(x, y, z,
@@ -458,20 +667,67 @@ void sim_hitscan(int shooter, const fx from[3], const fx aim[3], const weapon_de
         sim_effect(x, y, z,
                    material_effect(w - weapons, material,
                                    w == &weapons[HALO_W_SHOTGUN] ? HALO_PELLET_IMPACT_FX : 0));
+        if (material != HALO_MAT_WATER &&
+            (w != &weapons[HALO_W_SHOTGUN] || !(game.shots_fired & 3))) {
+            sim_effect_owned(HALO_SCORCH_FX, x, y, z, -1,
+                             EFFECT_FLAG_PERSIST | EFFECT_FLAG_SMALL_DECAL);
+        }
 #else
         sim_effect(x, y, z, 0);
 #endif
     }
 #ifdef HALO_IMPORT
-    int trace = -1;
-    if (w == &weapons[HALO_W_SNIPER_RIFLE]) trace = HALO_SNIPER_TRACE_FX;
-    if (w == &weapons[HALO_W_ASSAULT_RIFLE] && !(game.shots_fired & 3)) trace = HALO_AR_TRACE_FX;
-    if (trace >= 0) {
+    {
         fx distance = hit >= 0 ? along : limit;
-        distance = distance > 4 * FX_ONE ? 2 * FX_ONE : distance >> 1;
-        if (distance > FX_ONE / 2)
-            sim_effect(from[0] + FX_MUL(dir[0], distance), from[1] + FX_MUL(dir[1], distance),
-                       from[2] + FX_MUL(dir[2], distance), trace);
+        uint8_t tkind = TRACER_NONE;
+        uint8_t tage = 0;
+
+        if (w == &weapons[HALO_W_SNIPER_RIFLE]) {
+            tkind = TRACER_SNIPER;
+            tage = 14;
+        } else if (w == &weapons[HALO_W_ASSAULT_RIFLE] && !(game.shots_fired & 1)) {
+            tkind = TRACER_BULLET;
+            tage = 4;
+        } else if (w == &weapons[HALO_W_PISTOL]) {
+            tkind = TRACER_BULLET;
+            tage = 3;
+        } else if (w == &weapons[HALO_W_SHOTGUN] && !(game.shots_fired % 5)) {
+            tkind = TRACER_BULLET;
+            tage = 2;
+        }
+        if (tkind != TRACER_NONE && distance > FX_ONE / 3) {
+            fx tfrom[3], tto[3];
+            fx muzzle_off = FX_ONE / 3;
+
+            tfrom[0] = from[0] + FX_MUL(dir[0], muzzle_off);
+            tfrom[1] = from[1] + FX_MUL(dir[1], muzzle_off) - 10000;
+            tfrom[2] = from[2] + FX_MUL(dir[2], muzzle_off);
+            if (shooter >= 0 && shooter < MAX_ACTORS) {
+                int yaw = game.actors[shooter].yaw16 >> 4;
+                fx rx = vbe_sin_q16(yaw + 256);
+                fx rz = -vbe_sin_q16(yaw);
+                fx test[3] = {
+                    tfrom[0] + FX_MUL(rx, 11000),
+                    tfrom[1],
+                    tfrom[2] + FX_MUL(rz, 11000)
+                };
+                int32_t rt;
+
+                if (!world_ray(from, test, &rt)) {
+                    tfrom[0] = test[0];
+                    tfrom[1] = test[1];
+                    tfrom[2] = test[2];
+                } else {
+                    tfrom[0] = from[0];
+                    tfrom[1] = from[1] - 6000;
+                    tfrom[2] = from[2];
+                }
+            }
+            tto[0] = from[0] + FX_MUL(dir[0], distance);
+            tto[1] = from[1] + FX_MUL(dir[1], distance);
+            tto[2] = from[2] + FX_MUL(dir[2], distance);
+            sim_tracer(tfrom, tto, tkind, tage);
+        }
     }
 #endif
 }
@@ -497,9 +753,34 @@ void sim_launch(int owner, int kind, const fx from[3], const fx dir[3], fx speed
         return;
     }
 #ifdef HALO_IMPORT
-    p->x = from[0];
-    p->y = from[1];
-    p->z = from[2];
+    {
+        fx spawn[3] = { from[0], from[1], from[2] };
+
+        if (owner >= 0 && owner < MAX_ACTORS &&
+            (game.actors[owner].vehicle < 0 || vehicle_has_personal_weapon(&game.actors[owner]))) {
+            fx eye[3], muzzle[3];
+            int32_t t;
+
+            eye_of(&game.actors[owner], eye);
+            muzzle[0] = from[0] + FX_MUL(dir[0], FX_ONE / 8);
+            muzzle[1] = from[1] + FX_MUL(dir[1], FX_ONE / 8);
+            muzzle[2] = from[2] + FX_MUL(dir[2], FX_ONE / 8);
+            if (world_ray(eye, muzzle, &t)) {
+                fx frac = t > 1024 ? t - 1024 : 0;
+
+                spawn[0] = eye[0] + FX_MUL(muzzle[0] - eye[0], frac);
+                spawn[1] = eye[1] + FX_MUL(muzzle[1] - eye[1], frac);
+                spawn[2] = eye[2] + FX_MUL(muzzle[2] - eye[2], frac);
+            } else {
+                spawn[0] = muzzle[0];
+                spawn[1] = muzzle[1];
+                spawn[2] = muzzle[2];
+            }
+        }
+        p->x = spawn[0];
+        p->y = spawn[1];
+        p->z = spawn[2];
+    }
     p->attached = -1;
     if (owner == link_player()) game.player_projectile = kind == PROJ_HOG_ROCKET ? PROJ_ROCKET : (uint8_t)kind;
 #else
@@ -550,8 +831,15 @@ static void fire_weapon(int index, const weapon_def *w)
     int id = a->weapon[a->slot];
     int kind = PROJ_NONE;
     int life = 4 * TICK_HZ;
+    int heavy = (id == HALO_W_ROCKET_LAUNCHER || id == HALO_W_FUEL_ROD ||
+                 id == HALO_W_SHOTGUN || id == HALO_W_SNIPER_RIFLE);
 
-    if (id == HALO_W_SHOTGUN) a->shotgun_chamber = HALO_FIRE_TICKS + HALO_SHOTGUN_CHAMBER_TICKS;
+    a->recoil_ticks = (uint8_t)(heavy ? 8 : 6);
+    if (id == HALO_W_SNIPER_RIFLE) a->sniper_bolt = 16;
+    if (id == HALO_W_SHOTGUN) {
+        a->shotgun_chamber = HALO_FIRE_TICKS + HALO_SHOTGUN_CHAMBER_TICKS;
+        a->shotgun_pump_pending = 5;
+    }
     reveal_camo(a, halo_weapon_rules[id].camo_fire);
     if (index == link_player()) {
         ++game.player_shots;
@@ -617,12 +905,14 @@ static void start_reload(actor *a, const weapon_def *w)
     }
     a->reload = w->reload_ticks;
 #ifdef HALO_IMPORT
+    a->shotgun_pump_pending = 0;
     a->reload_shell = a->weapon[s] == HALO_W_SHOTGUN;
     if (a == &game.actors[link_player()]) halo_weapon_sound(a->weapon[s], HALO_SOUND_RELOAD);
+    cancel_charge(a);
 #else
     a->reload_shell = (w->pellets > 1);
-#endif
     a->charge = 0;
+#endif
     game.sfx_flags |= SFX_RELOAD;
 }
 
@@ -634,6 +924,9 @@ static void finish_reload(actor *a, const weapon_def *w)
         /* Shell by shell: firing interrupts it, and it carries on until full. */
         a->clip[s]++;
         a->reserve[s]--;
+#ifdef HALO_IMPORT
+        a->shell_bump_ticks = 4;
+#endif
         if (a->clip[s] < w->magazine && a->reserve[s] > 0) {
             a->reload = w->reload_ticks;
 #ifdef HALO_IMPORT
@@ -641,6 +934,11 @@ static void finish_reload(actor *a, const weapon_def *w)
 #endif
             game.sfx_flags |= SFX_RELOAD;
         }
+#ifdef HALO_IMPORT
+        else if (a->weapon[s] == HALO_W_SHOTGUN && a == &game.actors[link_player()]) {
+            halo_queue_sound(HALO_WAVE_PUMP_SHOTGUN);
+        }
+#endif
     } else {
         int need = w->magazine - a->clip[s];
 
@@ -666,11 +964,36 @@ static void do_melee(int index)
     a->melee = MELEE_TIME;
     a->reload = 0;
 #ifdef HALO_IMPORT
-    a->charge = 0;
+    cancel_charge(a);
 #endif
     eye_of(a, eye);
     forward_of(a, dir);
-    hit = ray_actor(index, eye, dir, MELEE_REACH, &along);
+    hit = ray_actor(index, eye, dir, MELEE_REACH, &along, 0);
+#ifdef HALO_IMPORT
+    {
+        int lunge = hit >= 0 ? hit : ray_actor(index, eye, dir, 144179, &along, 0);
+
+        if (lunge >= 0 && !game_allies(a, &game.actors[lunge])) {
+            fx to[3];
+            int32_t t;
+
+            to[0] = game.actors[lunge].x;
+            to[1] = game.actors[lunge].y + (1 << 16);
+            to[2] = game.actors[lunge].z;
+            if (!world_ray(eye, to, &t)) {
+                fx ldx = to[0] - a->x, ldz = to[2] - a->z;
+                fx ldist = fx_dist2d(ldx, ldz);
+
+                if (ldist > ACTOR_RADIUS) {
+                    int32_t lscale = (int32_t)(((uint32_t)WALK_SPEED << 8) / (uint32_t)((ldist >> 8) + 1));
+
+                    a->vx += FX_MUL(ldx, lscale);
+                    a->vz += FX_MUL(ldz, lscale);
+                }
+            }
+        }
+    }
+#endif
     if (hit >= 0) {
         fx to[3];
         int32_t t;
@@ -681,6 +1004,13 @@ static void do_melee(int index)
         if (!world_ray(eye, to, &t)) {   /* no hits through walls */
             a->hit_marker = 3;
 #ifdef HALO_IMPORT
+            {
+                const actor *v = &game.actors[hit];
+                int32_t dyaw = (((a->yaw16 >> 4) - (v->yaw16 >> 4) + 512) & 1023) - 512;
+
+                if (dyaw < 0) dyaw = -dyaw;
+                if (dyaw < 256) damage = 300;
+            }
             halo_world_sound(HALO_WAVE_MELEE_HIT, to[0], to[1], to[2], HALO_WORLD_IMPACT);
 #endif
             sim_damage(hit, index, damage, 100);
@@ -741,7 +1071,7 @@ static void throw_grenade(int index)
     a->throw_ticks = HALO_THROW_TICKS;
     a->reload = 0;
     a->zoom = 0;
-    a->charge = 0;
+    cancel_charge(a);
 #else
     launch_grenade(index, type);
 #endif
@@ -759,6 +1089,11 @@ static void halo_cool_weapons(actor *a)
             if (a->charge_vent & mask) cue_at -= HALO_PP_VENT_DELAY;
             if (a->heat_lock[slot] == cue_at && slot == a->slot && a == &game.actors[link_player()])
                 halo_weapon_sound(a->weapon[slot], HALO_SOUND_VENT);
+            if (slot == a->slot && a != &game.actors[link_player()] && a->alive &&
+                (a->heat_lock[slot] % 5u) == 0u) {
+                sim_effect_owned(HALO_PP_IMPACT_FX, a->x, a->y + EYE_STAND + 8192, a->z,
+                                 (int)(a - game.actors), 0);
+            }
             if (--a->heat_lock[slot] == 0) {
                 a->heat[slot] = 0;
                 a->charge_vent &= ~mask;
@@ -789,7 +1124,7 @@ static void halo_primary(int index, const actor_cmd *cmd, uint32_t pressed, cons
     }
 
     if (a->heat_lock[slot]) {
-        a->charge = 0;
+        cancel_charge(a);
         return;
     }
     if (id == HALO_W_PLASMA_PISTOL) {
@@ -798,13 +1133,22 @@ static void halo_primary(int index, const actor_cmd *cmd, uint32_t pressed, cons
                 ++a->charge;
                 if (index == link_player()) {
                     if (a->charge == 5) halo_queue_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
-                    if (a->charge == HALO_PP_CHARGE) halo_queue_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+                    if (a->charge == HALO_PP_CHARGE) halo_audio_loop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
                 }
-            } else if ((game.tick & 1u) && a->clip[slot] > 50) {
-                --a->clip[slot];
+            } else {
+                if ((game.tick & 1u) && a->clip[slot] > 50) {
+                    --a->clip[slot];
+                }
+                if (index == link_player() && !plat_audio_busy() &&
+                    !plat_audio_looping(HALO_WAVE_PLASMA_PISTOL_CHARGE)) {
+                    halo_audio_loop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+                }
             }
         } else {
-            if (!held && a->charge >= HALO_PP_CHARGE && a->clip[slot] >= 50) {
+            int was_charged = a->charge >= HALO_PP_CHARGE;
+
+            cancel_charge(a);
+            if (!held && was_charged && a->clip[slot] >= 50) {
                 fx eye[3], dir[3];
 
                 eye_of(a, eye);
@@ -815,6 +1159,7 @@ static void halo_primary(int index, const actor_cmd *cmd, uint32_t pressed, cons
                 a->heat_lock[slot] = rule->vent_ticks;
                 a->charge_vent |= 1u << slot;
                 a->fire_flash = HALO_FIRE_TICKS;
+                a->recoil_ticks = 8;
                 a->charge_release = HALO_PP_RELEASE_TICKS;
                 reveal_camo(a, rule->camo_fire);
                 if (index == link_player()) {
@@ -825,7 +1170,6 @@ static void halo_primary(int index, const actor_cmd *cmd, uint32_t pressed, cons
                                      eye[0], eye[1], eye[2], HALO_WORLD_FIRE);
                 }
             }
-            a->charge = 0;
         }
     }
     if (!held || a->cool || (!automatic && !pressed_fire)) return;
@@ -895,11 +1239,13 @@ static void weapon_tick(int index, const actor_cmd *cmd, uint32_t pressed)
         a->slot = (uint8_t)(s ^ 1);
         a->reload = 0;
         a->swap = 8;
-        a->charge = 0;
 #ifdef HALO_IMPORT
+        cancel_charge(a);
         a->charge_release = a->fire_spin = 0;
-        a->shotgun_chamber = 0;
+        a->shotgun_chamber = a->shotgun_pump_pending = a->sniper_bolt = a->shell_bump_ticks = 0;
         a->fire_fraction = 255;
+#else
+        a->charge = 0;
 #endif
         a->zoom = 0;
         return;
@@ -1003,14 +1349,16 @@ static void give_weapon(actor *a, int weapon, uint16_t clip, uint16_t reserve)
     a->heat[s] = a->heat_lock[s] = 0;
     a->charge_vent &= ~(1u << s);
     a->charge_release = a->fire_spin = 0;
-    a->shotgun_chamber = 0;
+    a->shotgun_chamber = a->shotgun_pump_pending = a->sniper_bolt = a->shell_bump_ticks = 0;
     a->fire_fraction = 255;
+    cancel_charge(a);
+#else
+    a->charge = 0;
 #endif
     a->clip[s] = clip;
     a->reserve[s] = reserve;
     a->reload = 0;
     a->zoom = 0;
-    a->charge = 0;
 }
 
 /* Walking over something useful takes it; a new weapon needs the button. */
@@ -1072,8 +1420,7 @@ static uint32_t pickup_tick(int index, uint32_t pressed)
                 if (index == link_player()) {
                     if (kind == HALO_W_SHOTGUN) halo_queue_sound(HALO_WAVE_PICKUP_SHOTGUN);
                     else if (kind == HALO_W_FUEL_ROD) halo_queue_sound(HALO_WAVE_PICKUP_FUEL_ROD);
-                    else if (kind != HALO_W_PLASMA_PISTOL && kind != HALO_W_FLAMETHROWER)
-                        halo_queue_sound(HALO_WAVE_PICKUP_WEAPON);
+                    else halo_queue_sound(HALO_WAVE_PICKUP_WEAPON);
                 }
                 return pressed & ~CMD_RELOAD;
 #else
@@ -1335,15 +1682,28 @@ static void regen_tick(actor *a)
     if (a->shield_wait) {
         a->shield_wait--;
 #ifdef HALO_IMPORT
-        if (!a->shield_wait && a->alive && a->shield < SHIELD_MAX * 16 &&
-            a == &game.actors[link_player()]) {
-            halo_feedback_sound(HALO_WAVE_SHIELD_RECHARGE);
+        if (!a->shield_wait && a->alive && a->shield < SHIELD_MAX * 16) {
+            a->shield_fx_kind = 3;
+            a->shield_fx_ticks = 4;
+            a->shield_recharge_row = (uint8_t)(((unsigned)a->shield * 31u) / (SHIELD_MAX * 16u));
+            if (a == &game.actors[link_player()]) {
+                a->visor_flash_ticks = 6;
+                a->visor_flash_kind = 3;
+                halo_feedback_sound(HALO_WAVE_SHIELD_RECHARGE);
+            }
         }
 #endif
     } else if (a->shield < SHIELD_MAX * 16) {
         int32_t s = a->shield + SHIELD_RATE;
 
         a->shield = (int16_t)(s > SHIELD_MAX * 16 ? SHIELD_MAX * 16 : s);
+#ifdef HALO_IMPORT
+        if (a->alive) {
+            a->shield_fx_kind = 3;
+            a->shield_fx_ticks = 4;
+            a->shield_recharge_row = (uint8_t)(((unsigned)a->shield * 31u) / (SHIELD_MAX * 16u));
+        }
+#endif
     }
     if (a->shield > SHIELD_MAX * 16 && (game.tick & 1) == 0) {
         a->shield--;   /* overcharge fades */
@@ -1359,7 +1719,7 @@ static int solo_spawn(int index, const arena_head *h)
     /* Original Slayer penalizes starts within five world units of each
      * opponent. Squaring the rating preserves ordering with its sqrt draw. */
     const fx one_unit = 199754;
-    uint64_t best = 0;
+    uint32_t best = 0;
     int selected = -1;
 
     for (unsigned i = 0; i < h->spawns; ++i) {
@@ -1385,9 +1745,9 @@ static int solo_spawn(int index, const arena_head *h)
             distance = fx_dist3d(opponent->x - point->x, opponent->y - point->y, opponent->z - point->z);
             if (distance < 2 * one_unit) rating = 0;
             else if (distance < 5 * one_unit)
-                rating = FX_MUL(rating, (distance - 2 * one_unit) * FX_ONE / (3 * (int64_t)one_unit));
+                rating = FX_MUL(rating, fx_ratio(distance - 2 * one_unit, 3 * one_unit));
         }
-        uint64_t weighted = (uint64_t)(unsigned)FX_MUL(rating, rating) * (game_rand() >> 16);
+        uint32_t weighted = (uint32_t)(unsigned)FX_MUL(rating, rating) * (game_rand() >> 16);
 
         if (weighted > best) {
             best = weighted;
@@ -1507,6 +1867,10 @@ void sim_spawn(int index)
     a->teleport_lock = a->teleport_flash = a->teleport_blocked = a->telefrag = 0;
     a->ladder = 0;
     a->vehicle_exit_protect = 0;
+    a->shield_fx_ticks = a->shield_fx_kind = a->shield_recharge_row = 0;
+    a->sniper_bolt = a->recoil_ticks = a->shell_bump_ticks = 0;
+    a->shield_low_cool = a->visor_flash_ticks = a->visor_flash_kind = 0;
+    a->shotgun_pump_pending = 0;
     memset(a->damage_from, 0, sizeof(a->damage_from));
 #endif
     a->stuck = 0;
@@ -1541,6 +1905,13 @@ static void proj_explode(projectile *p)
     }
     if (cue >= 0) halo_world_sound((unsigned)cue, p->x, p->y, p->z, HALO_WORLD_BLAST);
     sim_splash_falloff(p->x, p->y, p->z, p->splash, p->damage, p->owner, effect_kind, core, edge);
+    if (cue >= 0) {
+        fx floor_y = world_ground(p->x, p->z, p->y);
+
+        if (p->y - floor_y <= 78643) {
+            sim_effect_owned(HALO_SCORCH_FX, p->x, floor_y + 2048, p->z, -1, EFFECT_FLAG_PERSIST);
+        }
+    }
 #else
     sim_splash(p->x, p->y, p->z, p->splash, p->damage, p->owner, effect_kind);
 #endif
@@ -1603,7 +1974,7 @@ static int projectile_actor(const projectile *p, const fx from[3], const fx step
         dot = FX_MUL(x, step[0]) + FX_MUL(y, step[1]) + FX_MUL(z, step[2]);
         if (dot <= 0 || length2 <= 0) t = 0;
         else if (dot >= length2) t = FX_ONE;
-        else t = (fx)(((int64_t)dot * FX_ONE) / length2);
+        else t = fx_ratio(dot, length2);
         if (t > *limit || (best >= 0 && t == *limit)) continue;
         x -= FX_MUL(step[0], t);
         y -= FX_MUL(step[1], t);
@@ -1664,11 +2035,10 @@ static int projectile_material_type(unsigned kind)
 static void projectile_sound(const projectile *p, int type, int material)
 {
     if (p->kind == PROJ_TURRET) type = HALO_SOUND_TURRET;
+    if (p->kind == PROJ_OVERCHARGE && material < HALO_MAT_COUNT)
+        type = HALO_SOUND_CHARGED;
     if (type >= 0) {
         halo_projectile_sound(type, material, p->x, p->y, p->z);
-    } else if (p->kind == PROJ_OVERCHARGE && material < HALO_MAT_COUNT) {
-        /* The GBA combat path plays the stock plasma cue on charged-bolt wall strikes. */
-        halo_world_sound(HALO_WAVE_IMPACT_PLASMA, p->x, p->y, p->z, HALO_WORLD_IMPACT);
     }
 }
 
@@ -1713,6 +2083,29 @@ static void projectile_hit(projectile *p, int victim)
             }
             sim_splash(p->x, p->y, p->z, 3 * FX_ONE, 60, p->owner, HALO_NEEDLE_SUPER_FX);
             halo_world_sound(HALO_WAVE_NEEDLER_SUPERCOMBINE, p->x, p->y, p->z, HALO_WORLD_BLAST);
+            {
+                static const int16_t sx[6] = { 1000, -1000, 700, -700, 0, 0 };
+                static const int16_t sy[6] = { 450, 350, -300, 600, 950, -450 };
+                static const int16_t sz[6] = { 400, -600, 850, -850, 450, -900 };
+                fx origin[3] = { p->x, p->y, p->z };
+                int b;
+
+                for (b = 0; b < 6; ++b) {
+                    fx dst[3] = {
+                        p->x + ((fx)sx[b] << 7),
+                        p->y + ((fx)sy[b] << 7),
+                        p->z + ((fx)sz[b] << 7)
+                    };
+                    int32_t bt;
+
+                    if (world_ray(origin, dst, &bt)) {
+                        dst[0] = origin[0] + FX_MUL(dst[0] - origin[0], bt);
+                        dst[1] = origin[1] + FX_MUL(dst[1] - origin[1], bt);
+                        dst[2] = origin[2] + FX_MUL(dst[2] - origin[2], bt);
+                    }
+                    sim_tracer(origin, dst, TRACER_SHARD_BURST, 9);
+                }
+            }
         }
         return;
     }
@@ -1756,8 +2149,22 @@ static void projectile_hit(projectile *p, int victim)
         if (!a->spawn_guard && !game_allies(a, &game.actors[p->owner])) {
             sim_damage(victim, p->owner, 0, 100);
             a->shield = 0;
+            a->shield_fx_ticks = 18;
+            a->shield_fx_kind = 2;
             reveal_camo(a, halo_weapon_rules[id].camo_hit);
-            if (victim == link_player()) halo_feedback_sound(HALO_WAVE_SHIELD_DOWN);
+            if (victim == link_player()) {
+                a->visor_flash_ticks = 8;
+                a->visor_flash_kind = 2;
+                halo_feedback_sound(HALO_WAVE_SHIELD_DOWN);
+            }
+            for (int s = 0; s < 2; ++s) {
+                fx jx = (fx)(game_rand() % 19661u) - 9830;
+                fx jy = (fx)(game_rand() % 19661u) - 9830;
+                fx jz = (fx)(game_rand() % 19661u) - 9830;
+
+                sim_effect_owned(HALO_SHIELD_SPARK_FX, p->x + jx, p->y + jy, p->z + jz,
+                                 victim, EFFECT_FLAG_SHIELD);
+            }
         }
     } else {
         damage_actor(victim, p->owner, p->damage, weapons[id].shield_pct, halo_weapon_rules[id].camo_hit);
@@ -1814,7 +2221,7 @@ static void proj_tick(void)
         step[0] = p->vx; step[1] = p->vy; step[2] = p->vz;
         to[0] = from[0] + step[0]; to[1] = from[1] + step[1]; to[2] = from[2] + step[2];
         material_type = projectile_material_type(p->kind);
-        if (material_type >= 0 || p->kind == PROJ_TURRET) {
+        if (material_type >= 0 || p->kind == PROJ_TURRET || p->kind == PROJ_OVERCHARGE) {
             material = world_weapon_ray(from, to, &wall_at);
             wall = material >= 0;
         } else {
@@ -1853,11 +2260,26 @@ static void proj_tick(void)
                 p->life = TICK_HZ;
                 sim_effect(p->x, p->y, p->z, material_effect(material_type, material, HALO_NEEDLE_IMPACT_FX));
                 break;
+            case PROJ_OVERCHARGE:
+                if (material == HALO_MAT_WATER)
+                    sim_effect(p->x, p->y, p->z, halo_charged_water_fx);
+                else {
+                    projectile_impact_fx(p);
+                    sim_effect_owned(HALO_SCORCH_FX, p->x, p->y, p->z, -1,
+                                     EFFECT_FLAG_PERSIST | EFFECT_FLAG_SMALL_DECAL);
+                }
+                p->kind = PROJ_NONE;
+                break;
             case PROJ_WARTHOG:
             case PROJ_WARTHOG_TRACE:
             case PROJ_TANK_COAX:
             case PROJ_TANK_COAX_TRACE:
                 sim_effect(p->x, p->y, p->z, material_effect(material_type, material, 0));
+                if (material != HALO_MAT_WATER &&
+                    (p->kind == PROJ_WARTHOG_TRACE || p->kind == PROJ_TANK_COAX_TRACE)) {
+                    sim_effect_owned(HALO_SCORCH_FX, p->x, p->y, p->z, -1,
+                                     EFFECT_FLAG_PERSIST | EFFECT_FLAG_SMALL_DECAL);
+                }
                 p->kind = PROJ_NONE;
                 break;
             default:
@@ -1865,6 +2287,10 @@ static void proj_tick(void)
                     sim_effect(p->x, p->y, p->z, material_effect(material_type, material, 0));
                 else
                     projectile_impact_fx(p);
+                if (material != HALO_MAT_WATER && p->kind != PROJ_FLAME) {
+                    sim_effect_owned(HALO_SCORCH_FX, p->x, p->y, p->z, -1,
+                                     EFFECT_FLAG_PERSIST | EFFECT_FLAG_SMALL_DECAL);
+                }
                 p->kind = PROJ_NONE;
                 break;
             }
@@ -1981,9 +2407,9 @@ static void oddball_tick(void)
     int i, nearest = NO_ACTOR;
     fx reach = BEACON_REACH;
 
-    if (game.tick == 2 * TICK_HZ) halo_queue_sound(HALO_WAVE_ODDBALL_START);
+    if (game.tick == 2 * TICK_HZ) halo_announce(HALO_WAVE_ODDBALL_START);
     if (game.tick < ODDBALL_START) return;
-    if (game.tick == ODDBALL_START) halo_queue_sound(HALO_WAVE_PLAY_BALL);
+    if (game.tick == ODDBALL_START) halo_announce(HALO_WAVE_PLAY_BALL);
     if (ball->carrier >= 0) {
         actor *carrier = &game.actors[ball->carrier];
         unsigned team = carrier->team;
@@ -2037,7 +2463,8 @@ static void oddball_tick(void)
 
         ball->carrier = (int8_t)nearest;
         a->carrying = CARRY_ODDBALL;
-        a->reload = a->charge = a->throw_ticks = a->zoom = a->swap = 0;
+        cancel_charge(a);
+        a->reload = a->throw_ticks = a->zoom = a->swap = 0;
         if (nearest == link_player()) halo_queue_sound(HALO_WAVE_BALL_READY);
     }
 }
@@ -2073,7 +2500,8 @@ static void beacon_tick(void)
             } else if (a->carrying < 0) {
                 flag->carrier = (int8_t)i;
                 a->carrying = (int8_t)team;
-                a->reload = a->charge = a->throw_ticks = a->zoom = a->swap = 0;
+                cancel_charge(a);
+                a->reload = a->throw_ticks = a->zoom = a->swap = 0;
                 halo_announce(a->team ? HALO_WAVE_BLUE_TEAM_HAS_THE_FLAG : HALO_WAVE_RED_TEAM_HAS_THE_FLAG);
                 break;
             }
@@ -2277,7 +2705,7 @@ static void race_tick(void)
         actor *a = &game.actors[index];
         const vehicle *v;
         unsigned current = RACE_NONE, i;
-        int64_t threshold;
+        fx threshold;
         fx x, y, z, radius;
 
         if (!a->alive) continue;
@@ -2288,14 +2716,14 @@ static void race_tick(void)
         /* Original touch radii are 2.5 and 1.5 source units. Infantry get
          * the source 0.6-unit height allowance at ground flags. */
         radius = v ? 499384 : 299631;
-        threshold = (int64_t)radius * radius;
+        threshold = FX_MUL(radius, radius);
         for (i = 0; i < arena.head->race_checkpoints; ++i) {
             const nav_point *p = &arena.race_checkpoints[i];
             fx dx = x - p->x, dy = y - p->y, dz = z - p->z;
 
             if (dx < -radius || dx > radius || dz < -radius || dz > radius || dy < -radius || dy > radius) continue;
             if (!v && (dy < -119852 || dy > 119852)) continue;
-            if ((int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz <= threshold) {
+            if (FX_MUL(dx, dx) + FX_MUL(dy, dy) + FX_MUL(dz, dz) <= threshold) {
                 current = i;
                 break;
             }
@@ -2337,6 +2765,9 @@ void sim_start(const match_setup *setup)
     memset(&game, 0, sizeof(game));
 #ifdef HALO_IMPORT
     halo_drawn_poses = 0;
+    memset(halo_tracers, 0, sizeof(halo_tracers));
+    halo_streak_kind = 0;
+    halo_streak_ticks = 0;
 #endif
     game.setup = *setup;
 #ifdef HALO_IMPORT
@@ -2542,6 +2973,18 @@ void sim_tick(const actor_cmd *cmds)
 #ifdef HALO_IMPORT
         if (a->charge_release) --a->charge_release;
         if (a->shotgun_chamber) --a->shotgun_chamber;
+        if (a->shield_fx_ticks && --a->shield_fx_ticks == 0) a->shield_fx_kind = 0;
+        if (a->visor_flash_ticks && --a->visor_flash_ticks == 0) a->visor_flash_kind = 0;
+        if (a->sniper_bolt) --a->sniper_bolt;
+        if (a->recoil_ticks) --a->recoil_ticks;
+        if (a->shell_bump_ticks) --a->shell_bump_ticks;
+        if (a->shield_low_cool) --a->shield_low_cool;
+        if (a->shotgun_pump_pending && --a->shotgun_pump_pending == 0) {
+            if (a->alive && !a->reload && a->vehicle < 0 &&
+                a->weapon[a->slot] == HALO_W_SHOTGUN && i == link_player()) {
+                halo_queue_sound(HALO_WAVE_PUMP_SHOTGUN);
+            }
+        }
 #endif
         if (a->hit_marker) a->hit_marker--;
         if (!a->alive) {
@@ -2571,10 +3014,11 @@ void sim_tick(const actor_cmd *cmds)
             a->reload = 0;
             a->zoom = 0;
 #ifdef HALO_IMPORT
-            a->cool = a->charge = a->heat[a->slot] = a->heat_lock[a->slot] = 0;
+            cancel_charge(a);
+            a->cool = a->heat[a->slot] = a->heat_lock[a->slot] = 0;
             a->charge_vent &= ~(1u << a->slot);
             a->charge_release = a->fire_spin = 0;
-            a->shotgun_chamber = 0;
+            a->shotgun_chamber = a->shotgun_pump_pending = a->sniper_bolt = a->shell_bump_ticks = 0;
             a->fire_fraction = 255;
 #endif
         }
@@ -2653,11 +3097,22 @@ void sim_tick(const actor_cmd *cmds)
         int duration = e->kind ? 10 : 4;
 #ifdef HALO_IMPORT
         duration = halo_effects[e->kind].count * halo_effects[e->kind].frame_ticks;
+        if (duration > 250) duration = 250;
 #endif
         if (e->age && ++e->age > duration) {
             e->age = 0;
         }
     }
+#ifdef HALO_IMPORT
+    for (i = 0; i < MAX_TRACERS; ++i) {
+        if (halo_tracers[i].kind && ++halo_tracers[i].age > halo_tracers[i].max_age) {
+            halo_tracers[i].kind = TRACER_NONE;
+        }
+    }
+    if (halo_streak_ticks && --halo_streak_ticks == 0) {
+        halo_streak_kind = 0;
+    }
+#endif
     if (game.setup.rule == RULE_BEACON) {
         beacon_tick();
 #ifdef HALO_IMPORT

@@ -74,15 +74,27 @@ static int point_solid(const fx xyz[3])
 }
 
 /* Crossing endpoints have opposite signs, so the fraction is nonnegative.
- * Short probes fit the numerator in the V810's native unsigned divide. */
+ * Use pure 32-bit scaled division so V810 never pulls in software ___udivdi3. */
 static fx segment_fraction(fx a, fx b)
 {
     uint32_t numerator = a < 0 ? 0u - (uint32_t)a : (uint32_t)a;
     uint32_t denominator = a < 0 ? (uint32_t)b - (uint32_t)a : (uint32_t)a - (uint32_t)b;
+    uint32_t q;
 
-    if (numerator <= 0xFFFFu)
-        return (fx)((numerator << 16) / denominator);
-    return (fx)(((uint64_t)numerator << 16) / denominator);
+    if (numerator <= 0xFFFFu) {
+        q = (numerator << 16) / denominator;
+    } else if (numerator <= 0xFFFFFu) {
+        q = (numerator << 12) / (denominator >> 4);
+    } else if (numerator <= 0xFFFFFFu) {
+        q = (numerator << 8) / (denominator >> 8);
+    } else if (numerator <= 0xFFFFFFFu) {
+        q = (numerator << 4) / (denominator >> 12);
+    } else {
+        q = numerator / (denominator >> 16);
+    }
+    if (q > (uint32_t)FX_ONE)
+        q = (uint32_t)FX_ONE;
+    return (fx)q;
 }
 
 /* Visit the segment's near interval before the far interval. Negative child

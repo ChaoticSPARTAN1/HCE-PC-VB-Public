@@ -2,7 +2,7 @@ r"""Far-distance sprite cells rendered in Blender from the CINEMATIC mesh with i
 (Covenant types: the atlas with the derived reflection term) and its per-triangle light
 levels, so no shape or colour is invented. Headless:
 
-  "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" -b --factory-startup --python scripts/sprites_bpy.py -- <type>
+  blender -b --factory-startup --python scripts/sprites_bpy.py -- <type>
 
 Cells are orthographic, centred on the mesh origin (the anchor), one fixed scale per vehicle
 and size (the bounding sphere about the origin fills the cell), rendered at SUPER x the cell

@@ -134,7 +134,7 @@ def audit(manifest, baked_maps, gba, pc_maps):
     for index, row in enumerate(imported["arenas"]):
         key = row["map"]
         arena = pack + struct.unpack_from("<I", data, pack + 8 + 4 * index)[0]
-        header = struct.unpack_from("<31I", data, arena + 28)
+        header = struct.unpack_from("<33I", data, arena + 28)
         pc_spawns, pc_flags, pc_items, pc_vehicles, pc_receipt = retail_scenario(gba, pc_maps, key)
         pc = pc_spawns, pc_flags, pc_items, pc_vehicles
         is_xbox = index < XBOX_MAP_COUNT

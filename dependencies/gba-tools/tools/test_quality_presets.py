@@ -80,8 +80,6 @@ def main():
     harness=OUT/'profile_contract.c'
     harness.write_text('#include <stddef.h>\n'+HARNESS)
     env=dict(os.environ)
-    if os.name=='nt' and Path(r'C:\msys64\usr\bin').is_dir():
-        env['PATH']=r'C:\msys64\usr\bin;'+env.get('PATH','')
     compiler=env.get('CC') or shutil.which('gcc',path=env.get('PATH'))
     if not compiler:raise RuntimeError('Install GCC or set CC to a host C compiler executable')
     binary=OUT/('profile_contract.exe' if os.name=='nt' else 'profile_contract')

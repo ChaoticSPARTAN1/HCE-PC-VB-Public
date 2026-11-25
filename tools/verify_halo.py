@@ -266,6 +266,9 @@ def check_roster(s, elf, receipt, rows, evidence_dir, back_bank_address):
         if after["projectile"] != projectile or not cost * shots <= spent <= max_spent:
             raise RuntimeError(f"{name}: incorrect projectile or consumption: {before}, {after}")
         allowed_audio = {waves.index(cue)}
+        if name == "shotgun" and "pump_shotgun" in waves:
+            # Delayed pump-rack audio follows the initial shotgun blast within ~200 ms.
+            allowed_audio.add(waves.index("pump_shotgun"))
         if name == "plasma_pistol":
             # A charge cue can supersede the normal shot within one frame.
             allowed_audio.add(waves.index("plasma_pistol_charge"))
@@ -303,7 +306,7 @@ def check_roster(s, elf, receipt, rows, evidence_dir, back_bank_address):
                 raise RuntimeError(f"{name}: reload did not transfer inventory: {reloaded}")
             evidence["reload"] = reloaded
             if "combat_audio" in receipt:
-                reload_cue = "reload_" + name
+                reload_cue = "pump_shotgun" if (name == "shotgun" and "pump_shotgun" in waves) else "reload_" + name
                 evidence["reload_pcm"] = check_effect_pcm(s, elf, receipt, reload_cue)
         if name == "plasma_pistol":
             # A heavy frame can turn the previous shot into a full charge.

@@ -12,8 +12,21 @@ void halo_queue_sound(unsigned cue) { (void)cue; }
 void halo_feedback_sound(unsigned cue) { (void)cue; }
 void halo_announce(unsigned cue) { (void)cue; }
 void halo_weapon_sound(int weapon, int action) { (void)weapon; (void)action; }
-void halo_flame_audio(void) {}
+void halo_world_sound(unsigned cue, fx x, fx y, fx z, int kind) { (void)cue; (void)x; (void)y; (void)z; (void)kind; }
+void halo_fire_sound(int owner, unsigned cue, fx x, fx y, fx z) { (void)owner; (void)cue; (void)x; (void)y; (void)z; }
+void halo_weapon_fire(int owner, int weapon) { (void)owner; (void)weapon; }
+void halo_projectile_sound(int type, int material, fx x, fx y, fx z) { (void)type; (void)material; (void)x; (void)y; (void)z; }
+void halo_audio_loop_sound(unsigned cue) { (void)cue; }
+void halo_audio_stop_sound(unsigned cue) { (void)cue; }
+int plat_audio_busy(void) { return 0; }
+int plat_audio_looping(unsigned wave) { (void)wave; return 0; }
+void halo_flame_audio(int owner) { (void)owner; }
 void halo_flame_stop(void) {}
+const halo_fx_anim halo_effects[64] = {{0}};
+const uint8_t halo_material_effects[HALO_IMPACT_TYPES][HALO_MAT_COUNT] = {{0}};
+const uint8_t halo_charged_water_fx = 0;
+const int halo_ball_melee_damage = 55;
+const uint32_t halo_powerup_collections[8][2] = {{0}};
 unsigned halo_drawn_poses;
 
 static const teleporter *gates;

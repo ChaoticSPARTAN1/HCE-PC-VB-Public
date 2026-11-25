@@ -21,7 +21,7 @@ BAKED_REL = "private/content-026-20261102/project/assets-local/baked"
 OUT = ROOT / "build/halo"
 BIN = ROOT / "tools-local/vuengine-tools/win/gcc/bin"
 BUILD_SCRIPTS = ("build_halo.py", "halo_import.py", "halo_materials.py", "halo_ring.py", "halo_wall_textures.py",
-                 "halo_nav_bridge.py", "halo_nav_probe.c",
+                 "halo_nav_bridge.py", "halo_nav_probe.c", "halo_xiso.py",
                  "halo_surface_textures.py",
                  "halo_viewmodels.py", "halo_pc_scenario.py", "halo_source_prep.py", "halo_gba_bake.py",
                  "halo_vehicle_source.py", "halo_vehicle_frames.py", "gen_art.py", "gen_mechanics.py",
@@ -520,11 +520,10 @@ def bind_gba_bake(gen, baked, receipt_path):
 
 def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
           pack="custom", isolated=False, world_resolution=50, shared_viewmodels=None, gba_bake_receipt=None,
-          battle_creek_renderer=None, chiron_navigation=False):
+          battle_creek_renderer=None, chiron_navigation=True, xbox_iso_receipt=None):
     if battle_creek_renderer and (tuple(playable_maps) != ("beavercreek",) or not isolated):
         raise ValueError("Experimental renderer requires an isolated Battle Creek build")
-    if chiron_navigation and (not isolated or "putput" not in playable_maps):
-        raise ValueError("Chiron navigation qualification requires an isolated build containing Chiron")
+    run_chiron_bridge = bool(chiron_navigation and "putput" in playable_maps)
     root = local_build_folder(ROOT, "runs")
     source_revision = source_hashes()
     rom_size = (16 if pack == "all-maps" else 4) * 1024 * 1024
@@ -569,7 +568,7 @@ def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
     mechanics(baked, gen)
     if gba_bake_receipt is not None:
         bind_gba_bake(gen, baked, gba_bake_receipt)
-    if chiron_navigation:
+    if run_chiron_bridge:
         from halo_nav_bridge import repair
 
         index = playable_maps.index("putput")
@@ -601,17 +600,16 @@ def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
     flags = ["-mv810", "-std=gnu99", "-O2", "-ffreestanding", "-fomit-frame-pointer",
              "-fno-delete-null-pointer-checks", "-DHALO_IMPORT", "-DVBE_COMPACT_NODES",
              "-DVBE_PACKED_BOUNDS", "-DVBE_XSHIFT=1", "-DVBE_RUNTIME_XSHIFT",
+             "-DVBE_EDGE_SPANS", "-DHALO_PIPELINED_FLIP", "-DHALO_COOPERATIVE_RENDER",
              f"-DHALO_PACKED_COLLISION={int(packed_collision)}",
              f"-DHALO_DEFAULT_FAST_WORLD={int(world_resolution == 25)}",
              f"-DHALO_MAX_NAV={nav_capacity}",
              "-DVBE_OCC_MIN=4", f"-DVBE_MAX_NODES={node_capacity}", "-DVBE_NO_STATS", "-Iengine/include", "-Iengine/src",
              "-Igame", "-I" + str(gen)]
-    if battle_creek_renderer == "flat":
-        flags.append("-DVBE_EDGE_SPANS")
     if battle_creek_renderer in ("textured", "advanced"):
         flags.append("-DVBE_WALL_TEXTURES")
     if battle_creek_renderer in ("advanced", "surfaces"):
-        flags.extend(("-DVBE_STEREO_SPANS", "-DHALO_DISTANT_RING", "-DHALO_PIPELINED_FLIP"))
+        flags.extend(("-DVBE_STEREO_SPANS", "-DHALO_DISTANT_RING"))
     if battle_creek_renderer == "surfaces":
         flags.extend(("-DVBE_SURFACE_STYLES", "-DVBE_SURFACE_TEXTURES", "-DVBE_SURFACE_SPAN_FAST"))
     run(asm, "engine/vb/crt0.s", "-o", out / "crt0.o")
@@ -659,11 +657,15 @@ def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
     print(sizes, flush=True)
     pending.replace(rom)
     digest = sha(rom)
-    manifest = {"pack": pack, "rom_size": rom_size, "rom": str(rom.relative_to(ROOT)), "elf": str(elf.relative_to(ROOT)),
+    manifest = {"schema": "halo-vb-build-v2", "pack": pack, "rom_size": rom_size,
+                "rom": str(rom.relative_to(ROOT)), "elf": str(elf.relative_to(ROOT)),
                 "import_receipt": str((gen / "import.json").relative_to(ROOT)), "sha256": digest,
-                "link_id": link_id, "status_version": 4, "world_resolution": world_resolution,
+                "link_id": link_id, "status_version": 5, "world_resolution": world_resolution,
+                "chiron_bridge": run_chiron_bridge,
                 "rom_margin_bytes": rom_margin, "stack_margin_bytes": stack_margin,
                 "source_sha256": source_digest(source_revision)}
+    if xbox_iso_receipt is not None:
+        manifest["xbox_iso_receipt"] = str(xbox_iso_receipt.relative_to(ROOT))
     if battle_creek_renderer:
         manifest["battle_creek_renderer"] = battle_creek_renderer
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -676,7 +678,8 @@ def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
     return rom
 
 
-def build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, world_resolution, *, gba_bake_receipt=None):
+def build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, world_resolution, *,
+                         gba_bake_receipt=None, chiron_navigation=True, xbox_iso_receipt=None):
     """Build and stage all cartridge packs from one selection of local inputs."""
     if set(HYPERFLASH_STEMS) != set(ARENA_PACKS):
         raise ValueError("HyperFlash32 names must cover every cartridge pack")
@@ -704,7 +707,8 @@ def build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, worl
             print(f"HyperFlash32 pack {number}/{len(HYPERFLASH_STEMS)}: {stem}", flush=True)
             rom = build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, ARENA_PACKS[pack],
                         pack=pack, isolated=True, world_resolution=world_resolution,
-                        shared_viewmodels=shared_viewmodels, gba_bake_receipt=gba_bake_receipt)
+                        shared_viewmodels=shared_viewmodels, gba_bake_receipt=gba_bake_receipt,
+                        chiron_navigation=chiron_navigation, xbox_iso_receipt=xbox_iso_receipt)
             manifest = rom.parent / "manifest.json"
             result = read_json(manifest)
             if result["source_sha256"] != revision_digest:
@@ -717,8 +721,8 @@ def build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, worl
             shutil.copyfile(rom, staged_rom)
             if staged_rom.stat().st_size != 4 * 1024 * 1024 or sha(staged_rom) != result["sha256"]:
                 raise ValueError(f"HyperFlash32 pack failed staged ROM readback: {name}")
-            entry = dict(manifest=str(manifest.relative_to(ROOT)), rom=f"ROM/{name}",
-                         sha256=result["sha256"], maps=list(ARENA_PACKS[pack]))
+            entry = dict(schema="halo-vb-pack-v2", manifest=str(manifest.relative_to(ROOT)), rom=f"ROM/{name}",
+                         sha256=result["sha256"], source_sha256=result["source_sha256"], maps=list(ARENA_PACKS[pack]))
             if have_labels:
                 label = label_source / f"{stem}.bwr"
                 target = labels / label.name
@@ -740,6 +744,7 @@ def build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, worl
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cache", type=Path, help="Owned Beaver Creek v5 cache")
+    ap.add_argument("--xbox-iso", type=Path, help="Owned Xbox Halo ISO image (extracts default.xbe + 13 Xbox maps + ui.map)")
     ap.add_argument("--xbox-maps", type=Path, help="Owned Xbox maps folder including ui.map")
     ap.add_argument("--pc-maps", type=Path, help="Owned PC maps folder including ui.map and bitmaps.map")
     ap.add_argument("--pc-v5-maps", type=Path, help="Normalized PC map caches for geometry and PC weapons")
@@ -747,7 +752,8 @@ def main():
     ap.add_argument("--invader-tools", type=Path, help="Invader executables for retail PC normalization")
     ap.add_argument("--invader-definitions", type=Path, help="Invader tag definitions for owned source extraction")
     ap.add_argument("--ffmpeg", type=Path, help="FFmpeg executable for retail PC normalization")
-    ap.add_argument("--blender", type=Path, help="Blender executable for fresh vehicle sprite rendering")
+    ap.add_argument("--blender", type=Path, help="Optional Blender executable for fresh vehicle sprite rendering")
+    ap.add_argument("--host-gcc", type=Path, help="Optional host GCC executable for geometry and navigation validation")
     pack = ap.add_mutually_exclusive_group()
     pack.add_argument("--pack", choices=ARENA_PACKS, default="classic")
     pack.add_argument("--arena", choices=dict(MAPS), action="append", help="Build a custom pack")
@@ -760,12 +766,17 @@ def main():
     ap.add_argument("--world-resolution", type=int, choices=(50, 25), default=50,
                     help="Initial horizontal world resolution in percent (default: 50, adjustable in-game)")
     ap.add_argument("--isolated", action="store_true", help="Keep the existing latest build pointer")
+    ap.add_argument("--prepare-only", action="store_true", help="Extract, normalize, and validate owned inputs without building a ROM")
     ap.add_argument("--installer-result", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--chiron-navigation", action="store_true",
-                    help="Verify and append Chiron bot walk links in an isolated build")
+    ap.add_argument("--chiron-navigation", action="store_true", default=True,
+                    help="Verify and append Chiron bot walk links whenever Chiron is included (default: enabled)")
+    ap.add_argument("--no-chiron-bridge", action="store_true",
+                    help="Disable the Chiron bot walk-link bridge for A/B comparison")
     ap.add_argument("--battle-creek-renderer", choices=("flat", "textured", "advanced", "surfaces"),
                     help="Build the Battle Creek span-walker or packed-texture experiment")
     args = ap.parse_args()
+    if args.host_gcc:
+        os.environ["HCE_VB_HOST_GCC"] = str(args.host_gcc.resolve())
     try:
         local_build_folder(ROOT, "runs")
         if args.hyperflash_set:
@@ -773,7 +784,16 @@ def main():
     except ValueError as exc:
         ap.error(str(exc))
     gba = args.gba.resolve()
-    xbox_maps = (args.xbox_maps or (args.cache.parent if args.cache else source_folder(gba, "XBOX_MAPS"))).resolve()
+    xbox_iso_receipt = None
+    if args.xbox_iso:
+        from halo_xiso import extract_xbox_iso
+
+        try:
+            xbox_maps, xbox_iso_receipt = extract_xbox_iso(args.xbox_iso, ROOT)
+        except (OSError, ValueError) as exc:
+            ap.error(f"Xbox ISO extraction failed: {exc}")
+    else:
+        xbox_maps = (args.xbox_maps or (args.cache.parent if args.cache else source_folder(gba, "XBOX_MAPS"))).resolve()
     pc_maps = (args.pc_maps or source_folder(gba, "PC_MAPS")).resolve()
     if not (pc_maps / "ui.map").is_file() and (pc_maps / "maps" / "ui.map").is_file():
         pc_maps /= "maps"
@@ -789,9 +809,7 @@ def main():
         selected_pack = args.pack
     if args.battle_creek_renderer and maps != ("beavercreek",):
         ap.error("--battle-creek-renderer requires --arena beavercreek")
-    if args.chiron_navigation and (args.hyperflash_set or "putput" not in maps
-                                   or not (args.isolated or args.all_maps)):
-        ap.error("--chiron-navigation requires an isolated build containing Chiron")
+    chiron_bridge = not args.no_chiron_bridge
     xbox_keys = {key for key, _ in MAPS[:XBOX_MAP_COUNT]}
     required = [xbox_maps / "ui.map", xbox_maps / "bloodgulch.map", cache,
                 pc_maps / "ui.map", pc_maps / "bitmaps.map",
@@ -804,8 +822,20 @@ def main():
         if not path.is_file():
             ap.error(f"Required source file is missing: {path}")
     baked = (args.baked or gba / BAKED_REL).resolve()
-    if not args.derive_bake and not (baked / "weapons/tuning.json").is_file():
-        ap.error(f"A matching local GBA bake is required: {baked}")
+    derive_bake = bool(args.derive_bake)
+    if not derive_bake and not (baked / "weapons/tuning.json").is_file():
+        local_bakes = sorted(
+            (p / "assets-local/baked" for p in (ROOT / "assets-local/gba-bake").glob("gba-*")
+             if (p / "assets-local/baked/weapons/tuning.json").is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        ) if (ROOT / "assets-local/gba-bake").is_dir() else []
+        if local_bakes and not args.baked:
+            baked = local_bakes[0].resolve()
+        elif not args.baked:
+            derive_bake = True
+        else:
+            ap.error(f"A matching local asset bake is required: {baked}")
     # Every pack imports PC weapon/audio bindings and the authored mounted
     # camera tracks, even when its playable maps are all Xbox originals.
     bake_maps = ("dangercanyon", "deathisland")
@@ -835,7 +865,7 @@ def main():
     if args.invader_definitions:
         os.environ["HCE_GBA_INVADER_DEFS"] = str(args.invader_definitions.resolve())
     gba_bake_receipt = None
-    if args.derive_bake:
+    if derive_bake:
         from halo_gba_bake import prepare_gba_bake
 
         caches = {key: (cache if key == "beavercreek" else
@@ -847,22 +877,27 @@ def main():
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
             ap.error(f"Fresh private GBA bake failed: {exc}")
         print(f"GBA bake receipt: {gba_bake_receipt}", flush=True)
-    elif args.baked:
+    elif args.baked or baked.is_relative_to(ROOT / "assets-local/gba-bake"):
         try:
             gba_bake_receipt = existing_gba_bake_receipt(baked)
         except (OSError, ValueError) as exc:
             ap.error(f"Existing private GBA bake failed validation: {exc}")
         if gba_bake_receipt is not None:
             print(f"Reusing private GBA bake receipt: {gba_bake_receipt}", flush=True)
+    if args.prepare_only:
+        print(f"Prepared & validated owned assets for {len(maps)} maps (Xbox={xbox_maps}, PC={pc_maps}, V5={pc_v5_maps})", flush=True)
+        return
     if args.hyperflash_set:
         destination = build_hyperflash_set(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked,
-                                           args.world_resolution, gba_bake_receipt=gba_bake_receipt)
+                                           args.world_resolution, gba_bake_receipt=gba_bake_receipt,
+                                           chiron_navigation=chiron_bridge, xbox_iso_receipt=xbox_iso_receipt)
         kind, manifest = "set", destination / "builds.json"
     else:
         rom = build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, maps,
                     pack=selected_pack, isolated=args.isolated or args.all_maps or bool(args.battle_creek_renderer),
                     world_resolution=args.world_resolution, gba_bake_receipt=gba_bake_receipt,
-                    battle_creek_renderer=args.battle_creek_renderer, chiron_navigation=args.chiron_navigation)
+                    battle_creek_renderer=args.battle_creek_renderer, chiron_navigation=chiron_bridge,
+                    xbox_iso_receipt=xbox_iso_receipt)
         kind, manifest = "rom", rom.parent / "manifest.json"
     if args.installer_result:
         result = {"kind": kind, "manifest": manifest.relative_to(OUT).as_posix()}

@@ -60,13 +60,32 @@ def candidates(points, rows, portals, shift):
     return result
 
 
+def find_host_gcc():
+    configured = os.environ.get("HCE_VB_HOST_GCC")
+    if configured and Path(configured).is_file():
+        return str(Path(configured).resolve())
+    found = shutil.which("gcc")
+    if found:
+        return found
+    for root_dir in (os.environ.get("MSYS2_ROOT"), os.environ.get("MINGW_PREFIX")):
+        if not root_dir:
+            continue
+        for sub in ("bin/gcc.exe", "mingw64/bin/gcc.exe", "ucrt64/bin/gcc.exe"):
+            cand = Path(root_dir) / sub
+            if cand.is_file():
+                return str(cand)
+    drive = Path(os.environ.get("SystemDrive", "C:") + "/")
+    for sub in ("msys64/mingw64/bin/gcc.exe", "msys64/ucrt64/bin/gcc.exe"):
+        cand = drive / sub
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def verify(root, generated, payload, probes, packed):
-    cc = shutil.which("gcc")
+    cc = find_host_gcc()
     if not cc:
-        fallback = Path("C:/msys64/mingw64/bin/gcc.exe")
-        if not fallback.is_file():
-            raise FileNotFoundError("MSYS2 MinGW64 GCC is required for Chiron navigation qualification")
-        cc = str(fallback)
+        raise FileNotFoundError("Host GCC is required for Chiron navigation qualification (set HCE_VB_HOST_GCC or add gcc to PATH)")
     tool = root / "tools" / "halo_nav_probe.c"
     game = root / "game"
     engine = root / "engine"
@@ -122,7 +141,11 @@ def repair(root, generated, arena_index, arena_receipt):
     portals = list(PORTAL.iter_unpack(arena[head[21]:head[21] + head[20] * PORTAL.size]))
     if not 0 < n < 2048 or shift != 11 or not 0 < len(portals) <= 30:
         raise ValueError("Chiron navigation index or portal count changed")
-    coords = arena[head[13]:head[14]]
+    coords_end = head[13] + n * 12
+    coords = arena[head[13]:coords_end]
+    ndi_tail = arena[coords_end:head[14]]
+    if ndi_tail and not (ndi_tail.startswith(b"NDI1") and len(ndi_tail) == ((4 + 2 * n + 3) & ~3)):
+        raise ValueError("Chiron navigation search index layout changed")
     points = list(struct.iter_unpack("<3i", coords))
     offset = struct.unpack_from(f"<{n + 1}H", arena, head[14])
     words = struct.unpack_from(f"<{offset[-1]}H", arena, head[14] + 2 * len(offset))

@@ -68,10 +68,17 @@ static inline uint16_t row_range(int32_t lo, int32_t hi)
 
 static inline int range_overlaps(uint16_t range, int32_t lo, int32_t hi)
 {
-    return hi >= (range & 255) && lo < (range >> 8);
+    return (hi >= (range & 255)) & (lo < (range >> 8));
 }
 
+#if VBE_MAX_NODES > 16384
+static column_spans spans[VBE_COLS * 2];
+#else
 static column_spans spans[VBE_COLS];
+#endif
+/* Active eye column spans. In shared-stereo mode this switches between
+ * left/right halves of spans; in single-eye mode it points to spans. */
+static column_spans *stereo_columns = spans;
 static int16_t  edge_a[VBE_COLS];
 static int16_t  edge_b[VBE_COLS];
 static uint32_t patterns[7][2];
@@ -90,6 +97,8 @@ volatile unsigned vbe_stereo_saved, vbe_stereo_reused;
 
 static const vbe_billboard *bb_list;
 static int      bb_count;
+static int      bb_active;
+static const uint8_t *vbe_shield_noise;
 static int32_t  bb_slot[VBE_MAX_BILLBOARDS];
 typedef struct {
     fx x;
@@ -99,19 +108,33 @@ typedef struct {
 static billboard_projection bb_projected[VBE_MAX_BILLBOARDS];
 /* 1 and 2 mark slots with sprites. 4 keeps their ancestor path open. */
 #if VBE_MAX_NODES > 16384
-static uint8_t bb_mark[(VBE_MAX_NODES + 1) / 2];
+/* Exactly three live bits: two sprite slots and their ancestor path. The
+ * saved fourth nibble bit funds independent full-width eye coverage. */
+static uint8_t bb_mark[(VBE_MAX_NODES * 3 + 7) / 8];
 
 static inline unsigned billboard_marks(int32_t index)
 {
-    return (bb_mark[index >> 1] >> ((index & 1) * 4)) & 15u;
+    unsigned bit = (unsigned)index * 3u, byte = bit >> 3, shift = bit & 7u;
+    unsigned value = bb_mark[byte] >> shift;
+
+    if (shift > 5u) value |= (unsigned)bb_mark[byte + 1] << (8u - shift);
+    return value & 7u;
 }
 
 static inline void set_billboard_marks(int32_t index, unsigned bits)
 {
-    unsigned shift = (index & 1) * 4;
-    uint8_t *packed = &bb_mark[index >> 1];
+    unsigned bit = (unsigned)index * 3u, byte = bit >> 3, shift = bit & 7u;
+    unsigned value = bb_mark[byte];
 
-    *packed = (uint8_t)((*packed & ~(15u << shift)) | (bits << shift));
+    bits &= 7u;
+    if (shift <= 5u) {
+        bb_mark[byte] = (uint8_t)((value & ~(7u << shift)) | (bits << shift));
+    } else {
+        value |= (unsigned)bb_mark[byte + 1] << 8;
+        value = (value & ~(7u << shift)) | (bits << shift);
+        bb_mark[byte] = (uint8_t)value;
+        bb_mark[byte + 1] = (uint8_t)(value >> 8);
+    }
 }
 #else
 static uint8_t bb_mark[VBE_MAX_NODES];
@@ -143,8 +166,8 @@ static int      eye_index;
 static fx       eye_x, eye_y, eye_z;
 static fx       right_v[3], up_v[3], fwd_v[3];
 static fx       cam_x, cam_y, cam_z;
-static int      level_camera, cardinal_yaw;
-static int      wide_zoom;
+static int8_t   level_camera, wide_zoom;
+static int      cardinal_yaw;
 static int32_t  zoom_shift;      /* scope: view x and y scaled by 1 << this */
 static fx       plane_n[5][3];   /* world-space frustum */
 static fx       plane_d[5];
@@ -1201,6 +1224,13 @@ static inline void paint_column(column_spans *sp, uint32_t *col, int a, int b,
             sp->rows[0] = row_range(l, a);
             return;
         }
+#if VBE_SPANS > 1
+        write_span(col, a, b, pattern, ink);
+        sp->rows[1] = row_range(b, h);
+        sp->rows[0] = row_range(l, a);
+        sp->n = 2;
+        return;
+#endif
     }
 #ifdef VBE_WALL_TEXTURES
     if (wall && count != 1) {
@@ -1265,7 +1295,7 @@ static int clamp_row(int y)
     return y;
 }
 
-static int fill_edge_spans(int n, const int32_t *sx, const int32_t *sy, int left,
+static int fill_edge_spans(column_spans *cols, int n, const int32_t *sx, const int32_t *sy, int left,
                            int first, int last, const uint32_t *pattern, unsigned style)
 {
     edge_run sides_a[VBE_MAX_VERTS], sides_b[VBE_MAX_VERTS];
@@ -1273,7 +1303,7 @@ static int fill_edge_spans(int n, const int32_t *sx, const int32_t *sy, int left
     int c = first;
     const int stride = VBE_FB_STRIDE << world_shift;
     uint32_t *col = fb + first * stride;
-    column_spans *sp = &spans[first];
+    column_spans *sp = &cols[first];
 
     if (!edge_chain(n, sx, sy, left, 1, first, last, a)
         || !edge_chain(n, sx, sy, left, -1, first, last, b))
@@ -1329,8 +1359,16 @@ static void fill_polygon(int n, const int32_t *sx, const int32_t *sy, uint32_t s
 
     if (!polygon_visible(n, sx, sy, &xmin, &xmax, &left)) return;
 #ifdef VBE_EDGE_SPANS
-    if (fill_edge_spans(n, sx, sy, left, xmin, xmax, pattern, style))
+#if defined(VBE_SURFACE_TEXTURES) || defined(VBE_WALL_TEXTURES)
+    if (style < 4 && fill_edge_spans(spans, n, sx, sy, left, xmin, xmax, pattern, style))
         return;
+#else
+#ifdef VBE_SURFACE_STYLES
+    style &= 3u;
+#endif
+    if (fill_edge_spans(spans, n, sx, sy, left, xmin, xmax, pattern, style))
+        return;
+#endif
 #endif
     for (i = 0; i < n; i++) {
         int j = i + 1 == n ? 0 : i + 1;
@@ -1650,6 +1688,24 @@ static __attribute__((noinline)) int occluded(const vbe_node *node)
     return 1;
 }
 
+#ifdef HALO_COOPERATIVE_RENDER
+static void (*render_checkpoint)(void);
+static unsigned render_work;
+
+void vbe_set_render_checkpoint(void (*checkpoint)(void))
+{
+    render_checkpoint = checkpoint;
+    render_work = 0;
+}
+
+static inline void inspect_render_progress(void)
+{
+    if (render_checkpoint && (++render_work & 63u) == 0) render_checkpoint();
+}
+#else
+#define inspect_render_progress() ((void)0)
+#endif
+
 static void draw_list(uint32_t first, uint32_t count)
 {
     uint32_t i;
@@ -1659,12 +1715,14 @@ static void draw_list(uint32_t first, uint32_t count)
         for (i = 0; i < count && open_columns > 0; i++) {
             const vbe_poly *poly = &lvl->polys[first + i];
             draw_poly(poly, !poly->style);
+            inspect_render_progress();
         }
         return;
     }
 #endif
     for (i = 0; i < count && open_columns > 0; i++) {
         draw_poly(&lvl->polys[first + i], 0);
+        inspect_render_progress();
     }
 }
 
@@ -1672,7 +1730,7 @@ static void draw_list(uint32_t first, uint32_t count)
 static void sprite_run(int32_t c, int32_t ya, int32_t yb, const uint8_t *src,
                        int32_t step, const uint8_t *remap, int32_t first, int packed)
 {
-    column_spans *sp = &spans[c];
+    column_spans *sp = &stereo_columns[c];
     uint32_t *col = fb + ((uint32_t)c << world_shift) * VBE_FB_STRIDE;
     int32_t n = sp->n;
     int32_t i;
@@ -1728,9 +1786,115 @@ static void sprite_run(int32_t c, int32_t ya, int32_t yb, const uint8_t *src,
     }
 }
 
+/* 3P Fresnel silhouette-rim shield static (hit/pop/recharge/overshield).
+ * Runs only when fx_flags selects a shield mode; zero multiplies/divides per pixel. */
+static void sprite_run_fx(int32_t c, int32_t ya, int32_t yb, int32_t run_top, int32_t run_bot,
+                          const uint8_t *src, int32_t step, const uint8_t *remap, int32_t first,
+                          int packed, unsigned fx_mode, unsigned fx_param, int col_rim,
+                          int32_t wipe_y0, int32_t wipe_y1)
+{
+    column_spans *sp = &stereo_columns[c];
+    uint32_t *col = fb + ((uint32_t)c << world_shift) * VBE_FB_STRIDE;
+    const uint8_t *noise_lut = vbe_shield_noise;
+    unsigned nbase = (((unsigned)c << 1) + (unsigned)c + ((fx_param << 3) - fx_param)) & 63u;
+    int32_t rim_top = run_top + 2;
+    int32_t rim_bot = run_bot - 2;
+    int32_t n = sp->n;
+    int32_t i;
+
+    for (i = 0; i < n; i++) {
+        uint16_t range = sp->rows[i];
+        int32_t l = range & 255;
+        int32_t h = range >> 8;
+        int32_t s0 = ya > l ? ya : l;
+        int32_t e0 = yb < h ? yb : h;
+        int32_t y, at;
+        unsigned nidx;
+
+        if (s0 >= e0) {
+            continue;
+        }
+        at = ((s0 - ya) * step) + (first << 8);
+        nidx = (nbase + (((unsigned)s0 << 2) + (unsigned)s0)) & 63u;
+        for (y = s0; y < e0; y++) {
+            int32_t row = at >> 8;
+            unsigned pixel = packed ? (src[row >> 2] >> ((row & 3) * 2)) & 3u : src[row];
+            unsigned shade = remap[pixel];
+            unsigned noise = noise_lut ? (noise_lut[nidx] & 3u) : (((unsigned)c ^ (unsigned)y ^ fx_param) & 3u);
+            int is_rim = col_rim || y < rim_top || y >= rim_bot;
+            uint32_t v;
+
+            nidx = (nidx + 5u) & 63u;
+            if (fx_mode == VBE_BB_FX_SHIELD_HIT) {
+                if (is_rim) {
+                    if (noise >= 2u) shade = 3u;
+                    else if (noise == 1u && shade < 2u) shade = 2u;
+                } else if (noise == 3u && ((c ^ y) & 1) == 0) {
+                    shade = 3u;
+                }
+            } else if (fx_mode == VBE_BB_FX_SHIELD_POP) {
+                if (is_rim) {
+                    shade = noise ? 3u : 2u;
+                } else if (noise >= 2u) {
+                    shade = 3u;
+                }
+            } else if (fx_mode == VBE_BB_FX_SHIELD_RECHARGE) {
+                if (y >= wipe_y0 && y < wipe_y1) {
+                    if (is_rim) {
+                        shade = noise ? 3u : 2u;
+                    } else if (noise == 3u) {
+                        shade = 3u;
+                    } else if (noise == 2u && shade < 2u) {
+                        shade = 2u;
+                    }
+                } else if (is_rim && noise == 3u && shade < 2u) {
+                    shade = 2u;
+                }
+            } else if (fx_mode == VBE_BB_FX_OVERSHIELD) {
+                if (is_rim) {
+                    shade = noise ? 3u : 2u;
+                } else if (noise == 3u && (((unsigned)c + (unsigned)y + fx_param) & 3u) == 0u) {
+                    shade = 3u;
+                }
+            }
+            v = (uint32_t)shade << ((y & 15) * 2);
+            col[y >> 4] |= v;
+#if VBE_XSHIFT
+            col[(y >> 4) + VBE_FB_STRIDE] |= v;
+#endif
+            if (world_shift == 2) {
+                col[(y >> 4) + 2 * VBE_FB_STRIDE] |= v;
+                col[(y >> 4) + 3 * VBE_FB_STRIDE] |= v;
+            }
+            at += step;
+        }
+        if (s0 == l && e0 == h) {
+            n--;
+            sp->rows[i] = sp->rows[n];
+            i--;
+        } else if (s0 == l) {
+            sp->rows[i] = row_range(e0, h);
+        } else if (e0 == h) {
+            sp->rows[i] = row_range(l, s0);
+        } else if (n < VBE_SPANS) {
+            sp->rows[n] = row_range(e0, h);
+            n++;
+            sp->rows[i] = row_range(l, s0);
+        } else if (s0 - l >= h - e0) {
+            sp->rows[i] = row_range(l, s0);
+        } else {
+            sp->rows[i] = row_range(e0, h);
+        }
+    }
+    sp->n = (uint16_t)n;
+    if (n == 0) {
+        open_columns--;
+    }
+}
+
 static void sprite_glow_run(int32_t c, int32_t ya, int32_t yb)
 {
-    column_spans *sp = &spans[c];
+    column_spans *sp = &stereo_columns[c];
     uint32_t *col = fb + ((uint32_t)c << world_shift) * VBE_FB_STRIDE;
 
     /* Preserve room for the rest of the scene when the energy mask is dense. */
@@ -1754,16 +1918,29 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
                                  const billboard_projection *p, int32_t sx, int32_t clip_after)
 {
     int32_t base = p->base, wpx = p->width, hpx = p->height;
-    int32_t c0, c1, c, ustep, vstep, u, left;
+    int32_t c0, c1, right_col, c, ustep, vstep, u, left;
     unsigned mask = b->column_mask & 15u;
     int glow = b->column_mask & VBE_BILLBOARD_GLOW;
+    unsigned fx_mode = b->fx_flags & 7u;
+    unsigned fx_param = b->fx_flags >> 3;
+    int use_shield_fx = !glow && fx_mode >= VBE_BB_FX_SHIELD_HIT && fx_mode <= VBE_BB_FX_OVERSHIELD;
+    int32_t rim_cols = world_shift == 0 ? 2 : 1;
+    int32_t wipe_y0 = 0, wipe_y1 = 0;
 
+    if (use_shield_fx && fx_mode == VBE_BB_FX_SHIELD_RECHARGE) {
+        int32_t wipe_center = base - ((hpx * (int32_t)fx_param) >> 5);
+        int32_t band_half = (hpx >> 3) + 2;
+
+        wipe_y0 = wipe_center - band_half;
+        wipe_y1 = wipe_center + band_half;
+    }
     c0 = (sx - (wpx >> 1)) >> world_shift;
     left = c0;
     c1 = (sx + (wpx >> 1)) >> world_shift;
     if (c1 <= c0) {
         c1 = c0 + 1;
     }
+    right_col = c1;
     ustep = ((int32_t)sprite->w << 8) / (c1 - c0);
     vstep = ((int32_t)sprite->h << 8) / hpx;
     u = 0;
@@ -1777,8 +1954,9 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
     for (c = c0; c < c1; c++, u += ustep) {
         const uint8_t *run;
         int32_t src = u >> 8;
+        int col_rim = 0;
 
-        if (spans[c].n == 0) {
+        if (stereo_columns[c].n == 0) {
             continue;
         }
         if (mask && !(mask & (1u << ((c - left) & 3)))) continue;
@@ -1792,17 +1970,25 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
             src -= sprite->first_column;
             if ((unsigned)src >= sprite->column_count) continue;
         }
+        if (use_shield_fx) {
+            col_rim = (c - left < rim_cols) || (right_col - 1 - c < rim_cols);
+            if (sprite->packed && (src < 2 || src >= (int32_t)sprite->column_count - 2))
+                col_rim = 1;
+        }
         run = sprite->data + sprite->columns[src];
         while (run[1] != 0) {
             int32_t top = run[0];
             int32_t len = run[1];
-            int32_t ya = base - hpx + ((top << 8) / vstep);
-            int32_t yb = base - hpx + (((top + len) << 8) / vstep);
+            int32_t ya_orig = base - hpx + ((top << 8) / vstep);
+            int32_t yb_orig = base - hpx + (((top + len) << 8) / vstep);
+            int32_t ya, yb;
 
-            if (ya >= clip_after) break;
-            if (yb <= ya) {
-                yb = ya + 1;
+            if (ya_orig >= clip_after) break;
+            if (yb_orig <= ya_orig) {
+                yb_orig = ya_orig + 1;
             }
+            ya = ya_orig;
+            yb = yb_orig;
             if (ya < 0 || yb > clip_after) {
                 int32_t skip = ya < 0 ? -ya : 0;
 
@@ -1810,15 +1996,22 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
                 if (yb > clip_after) yb = clip_after;
                 if (ya < yb) {
                     if (glow) sprite_glow_run(c, ya, yb);
+                    else if (use_shield_fx)
+                        sprite_run_fx(c, ya, yb, ya_orig, yb_orig, run + 2, vstep, b->remap,
+                                      (skip * vstep) >> 8, sprite->packed, fx_mode, fx_param,
+                                      col_rim, wipe_y0, wipe_y1);
                     else sprite_run(c, ya, yb, run + 2, vstep, b->remap,
                                     (skip * vstep) >> 8, sprite->packed);
                 }
             } else {
                 if (glow) sprite_glow_run(c, ya, yb);
+                else if (use_shield_fx)
+                    sprite_run_fx(c, ya, yb, ya_orig, yb_orig, run + 2, vstep, b->remap, 0,
+                                  sprite->packed, fx_mode, fx_param, col_rim, wipe_y0, wipe_y1);
                 else sprite_run(c, ya, yb, run + 2, vstep, b->remap, 0, sprite->packed);
             }
             run += 2 + (sprite->packed ? (len + 3) >> 2 : len);
-            if (spans[c].n == 0) {
+            if (stereo_columns[c].n == 0) {
                 break;
             }
         }
@@ -1854,6 +2047,17 @@ static void draw_slot(int32_t slot)
     }
 }
 
+/* Exact axis-aligned plane fast path: skips FX_MUL for zero or unit components. */
+static inline fx node_plane_side(const vbe_node *n, fx x, fx y, fx z)
+{
+    fx side = -n->d;
+
+    if (n->nx) side += n->nx == FX_ONE ? x : (n->nx == -FX_ONE ? -x : FX_MUL(n->nx, x));
+    if (n->ny) side += n->ny == FX_ONE ? y : (n->ny == -FX_ONE ? -y : FX_MUL(n->ny, y));
+    if (n->nz) side += n->nz == FX_ONE ? z : (n->nz == -FX_ONE ? -z : FX_MUL(n->nz, z));
+    return side;
+}
+
 static void walk(int32_t index, int planes, int near_branch)
 {
 #ifndef VBE_NO_STATS
@@ -1861,12 +2065,13 @@ static void walk(int32_t index, int planes, int near_branch)
 #endif
     while (index >= 0 && open_columns > 0) {
         const vbe_node *n = &lvl->nodes[index];
-        unsigned marks = billboard_marks(index);
+        unsigned marks = bb_active ? billboard_marks(index) : 0u;
         int32_t near_child, far_child, back;
         uint32_t first, count;
         fx side;
 
         VBE_COUNT(nodes_visited);
+        inspect_render_progress();
         if (!(marks & 4u)) {
             if (planes && (planes = frustum_planes(n, (unsigned)planes)) < 0) {
                 VBE_COUNT(nodes_frustum_culled);
@@ -1882,7 +2087,7 @@ static void walk(int32_t index, int planes, int near_branch)
 #ifndef VBE_NO_STATS
         if (++depth > st->max_depth) st->max_depth = depth;
 #endif
-        side = FX_MUL(n->nx, eye_x) + FX_MUL(n->ny, eye_y) + FX_MUL(n->nz, eye_z) - n->d;
+        side = node_plane_side(n, eye_x, eye_y, eye_z);
         back = side < 0;
         near_child = back ? n->back : n->front;
         far_child = back ? n->front : n->back;
@@ -1916,6 +2121,15 @@ static int project_billboard(const vbe_billboard *b, billboard_projection *p, fx
     p->focal = recip_focal(z);
     p->width = MUL_HI(b->width << zoom_shift, p->focal) >> 4;
     p->height = MUL_HI(b->height << zoom_shift, p->focal) >> 4;
+    if ((b->fx_flags & 7u) == VBE_BB_FX_TINY_BLOOD) {
+        int32_t param = (int32_t)(b->fx_flags >> 3);
+        int32_t clamp_px = (param >= 2 && param <= 5) ? param : 4;
+
+        if (p->width < 2) p->width = 2;
+        else if (p->width > clamp_px) p->width = clamp_px;
+        if (p->height < 2) p->height = 2;
+        else if (p->height > clamp_px) p->height = clamp_px;
+    }
     if (p->width < 2 || p->height < 2) return 0;
 
     p->x = (FX_MUL(dx, right_v[0]) + FX_MUL(dz, right_v[2])) << zoom_shift;
@@ -1938,16 +2152,17 @@ static void place_billboards(fx stereo)
 {
     int i;
 
+    bb_active = 0;
     for (i = 0; i < bb_count; i++) {
         const vbe_billboard *b = &bb_list[i];
         int32_t index = lvl->root;
 
         bb_slot[i] = -1;
         if (!project_billboard(b, &bb_projected[i], stereo)) continue;
+        bb_active = 1;
         while (index >= 0) {
             const vbe_node *n = &lvl->nodes[index];
-            fx side = FX_MUL(n->nx, b->x) + FX_MUL(n->ny, b->y + b->height / 2) +
-                      FX_MUL(n->nz, b->z) - n->d;
+            fx side = node_plane_side(n, b->x, b->y + b->height / 2, b->z);
             int32_t which = side >= 0 ? 0 : 1;
             int32_t child = which ? n->back : n->front;
 
@@ -1966,6 +2181,7 @@ static void clear_billboard_marks(void)
 {
     int i;
 
+    if (!bb_active) return;
     for (i = 0; i < bb_count; i++) {
         const vbe_billboard *b = &bb_list[i];
         int32_t index = lvl->root;
@@ -1973,19 +2189,24 @@ static void clear_billboard_marks(void)
         if (bb_slot[i] < 0) continue;
         while (index >= 0) {
             const vbe_node *n = &lvl->nodes[index];
-            fx side = FX_MUL(n->nx, b->x) + FX_MUL(n->ny, b->y + b->height / 2) +
-                      FX_MUL(n->nz, b->z) - n->d;
+            fx side = node_plane_side(n, b->x, b->y + b->height / 2, b->z);
 
             set_billboard_marks(index, 0);
             index = side >= 0 ? n->front : n->back;
         }
     }
+    bb_active = 0;
 }
 
 void vbe_set_billboards(const vbe_billboard *list, int count)
 {
     bb_list = list;
     bb_count = count > VBE_MAX_BILLBOARDS ? VBE_MAX_BILLBOARDS : count;
+}
+
+void vbe_set_shield_noise(const uint8_t *noise64)
+{
+    vbe_shield_noise = noise64;
 }
 
 void vbe_set_background(const vbe_level *level)
@@ -2063,6 +2284,7 @@ static void render_eye(uint32_t *target, fx dx, int index)
     fb = target;
     eye_dx = dx;
     eye_index = index;
+    stereo_columns = spans;
     eye_x = cam_x - FX_MUL(dx >> zoom_shift, right_v[0]);
     eye_y = cam_y - FX_MUL(dx >> zoom_shift, right_v[1]);
     eye_z = cam_z - FX_MUL(dx >> zoom_shift, right_v[2]);
@@ -2078,11 +2300,638 @@ static void render_eye(uint32_t *target, fx dx, int index)
          FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
 }
 
+#if !defined(VBE_SURFACE_TEXTURES) && !defined(VBE_WALL_TEXTURES) && !defined(VBE_STEREO_SPANS)
+static int polygon_visible_stereo(int n, const int32_t *sx, const int32_t *sy,
+                                  int32_t *first, int32_t *last, int *left)
+{
+    int i, c, c0, c1, r0, r1;
+    int xmin = sx[0], xmax = sx[0], ymin = sy[0], ymax = sy[0];
+
+    for (i = 1; i < n; ++i) {
+        if (sx[i] < xmin) {
+            xmin = sx[i];
+            *left = i;
+        }
+        if (sx[i] > xmax) xmax = sx[i];
+        if (sy[i] < ymin) ymin = sy[i];
+        if (sy[i] > ymax) ymax = sy[i];
+    }
+    c0 = (xmin + 7) >> 4;
+    c1 = (xmax + 7) >> 4;
+    r0 = (ymin >> 4) - 1;
+    r1 = (ymax >> 4) + 1;
+    if (c0 < 0) c0 = 0;
+    if (c1 > world_cols) c1 = world_cols;
+    *first = c0;
+    *last = c1;
+    for (c = c0; c < c1; ++c) {
+        const column_spans *sp = &stereo_columns[c];
+        int k, count = sp->n;
+
+        for (k = 0; k < count; ++k) {
+            if (range_overlaps(sp->rows[k], r0, r1)) return 1;
+        }
+    }
+    return 0;
+}
+
+static inline void paint_edge_arrays_stereo(int first, int last, const uint32_t *pattern, unsigned style,
+                                            const wall_projection *wall, const int16_t *side_a,
+                                            const int16_t *side_b)
+{
+    const int stride = VBE_FB_STRIDE << world_shift;
+    uint32_t *col = fb + first * stride;
+    column_spans *sp = &stereo_columns[first];
+    int c;
+
+    for (c = first; c < last; ++c, ++sp, ++side_a, ++side_b, col += stride) {
+        if (sp->n && (!style || ((unsigned)c & 3u) < style))
+            paint_column(sp, col, *side_a, *side_b, pattern[c & 1], wall, c - first);
+    }
+}
+
+static void fill_polygon_stereo(int n, const int32_t *sx, const int32_t *sy, uint32_t shade, unsigned style)
+{
+    const uint32_t *pattern = patterns[shade];
+    int32_t xmin, xmax;
+    int i, left = 0;
+
+    if (!polygon_visible_stereo(n, sx, sy, &xmin, &xmax, &left)) return;
+#ifdef VBE_SURFACE_STYLES
+    style &= 3u;
+#endif
+#ifdef VBE_EDGE_SPANS
+    if (fill_edge_spans(stereo_columns, n, sx, sy, left, xmin, xmax, pattern, style))
+        return;
+#endif
+    for (i = 0; i < n; i++) {
+        int j = i + 1 == n ? 0 : i + 1;
+        if (sx[i] < sx[j]) {
+            walk_edge(sx[i], sy[i], sx[j], sy[j], edge_a);
+        } else if (sx[i] > sx[j]) {
+            walk_edge(sx[j], sy[j], sx[i], sy[i], edge_b);
+        }
+    }
+    VBE_COUNT(polys_filled);
+    paint_edge_arrays_stereo(xmin, xmax, pattern, style, 0, &edge_a[xmin], &edge_b[xmin]);
+}
+
+static inline void draw_poly_stereo(const vbe_poly *p)
+{
+    const uint16_t *ids = &lvl->indices[p->first];
+    int32_t sx[VBE_MAX_VERTS], sy[VBE_MAX_VERTS];
+    uint32_t any = 0, all = 0xFFu;
+    int n = p->count, i, eye = eye_index;
+
+    VBE_COUNT(polys_tested);
+    if (n == 3) {
+        const vcache_entry *a = fetch_vertex(ids[0]);
+        unsigned ca = a->code[eye];
+        sx[0] = a->sx[eye];
+        sy[0] = a->sy;
+        const vcache_entry *b = fetch_vertex(ids[1]);
+        unsigned cb = b->code[eye];
+        sx[1] = b->sx[eye];
+        sy[1] = b->sy;
+        const vcache_entry *c = fetch_vertex(ids[2]);
+        unsigned cc = c->code[eye];
+        if (ca & cb & cc)
+            return;
+        sx[2] = c->sx[eye];
+        sy[2] = c->sy;
+        any = ca | cb | cc;
+        all = 0;
+    } else {
+        for (i = 0; i < n; i++) {
+            const vcache_entry *v = fetch_vertex(ids[i]);
+            unsigned code = v->code[eye];
+
+            any |= code;
+            all &= code;
+            sx[i] = v->sx[eye];
+            sy[i] = v->sy;
+        }
+    }
+    if (all) {
+        return;
+    }
+    any &= OC_CLIP;
+    if (any) {
+        cvert a[VBE_MAX_VERTS], b[VBE_MAX_VERTS];
+        const cvert *out;
+        int planes = 0, bit;
+
+        for (i = 0; i < n; i++) {
+            const vcache_entry *v = fetch_vertex(ids[i]);
+            a[i].x = v->x + (wide_zoom ? eye_dx >> zoom_shift : eye_dx);
+            a[i].y = v->y;
+            a[i].z = v->z;
+        }
+        for (bit = 0; bit < 5; bit++) {
+            planes += (int)((any >> bit) & 1u);
+        }
+        n = wide_zoom ? clip_wide_polygon(a, n, b, any) : clip_polygon(a, n, b, any);
+        out = (planes & 1) ? b : a;
+        VBE_COUNT(polys_clipped);
+        if (n < 3) {
+            return;
+        }
+        for (i = 0; i < n; i++) {
+            int32_t rf = recip_focal(out[i].z < FX_NEAR ? FX_NEAR : out[i].z);
+            int scale = wide_zoom ? 1 << zoom_shift : 1;
+
+            sx[i] = (CX4 + MUL_HI(out[i].x * scale, rf)) >> world_shift;
+            sy[i] = CY4 - MUL_HI(out[i].y * scale, rf);
+        }
+    }
+    fill_polygon_stereo(n, sx, sy, p->shade, p->style);
+}
+
+static __attribute__((noinline)) int occluded_stereo(const vbe_node *node)
+{
+    const fx lo[3] = {vbe_bound(lvl, node->min[0]) - cam_x, vbe_bound(lvl, node->min[1]) - cam_y,
+                     vbe_bound(lvl, node->min[2]) - cam_z};
+    const fx hi[3] = {vbe_bound(lvl, node->max[0]) - cam_x, vbe_bound(lvl, node->max[1]) - cam_y,
+                     vbe_bound(lvl, node->max[2]) - cam_z};
+    int32_t c0, c1, r0, r1, c, i;
+    int32_t x0, x1, y0, y1, rnear, rfar;
+    fx near, far, xmin, xmax, ymin, ymax;
+
+    if (cardinal_yaw >= 0) {
+        int d = cardinal_yaw & 1 ? 0 : 2;
+        int x = 2 - d;
+        int reverse_x = cardinal_yaw == 1 || cardinal_yaw == 2;
+
+        near = cardinal_yaw & 2 ? -hi[d] : lo[d];
+        if (near < FX_NEAR) return 0;
+        far = cardinal_yaw & 2 ? -lo[d] : hi[d];
+        xmin = reverse_x ? -hi[x] : lo[x];
+        xmax = reverse_x ? -lo[x] : hi[x];
+        ymin = lo[1];
+        ymax = hi[1];
+    } else {
+        if (level_camera) {
+            fx zx = fwd_v[0], zz = fwd_v[2];
+
+            near = FX_MUL(zx < 0 ? hi[0] : lo[0], zx) + FX_MUL(zz < 0 ? hi[2] : lo[2], zz);
+            if (near < FX_NEAR) return 0;
+            far = FX_MUL(zx < 0 ? lo[0] : hi[0], zx) + FX_MUL(zz < 0 ? lo[2] : hi[2], zz);
+            ymin = lo[1];
+            ymax = hi[1];
+        } else {
+            view_extents(lo, hi, fwd_v, &near, &far);
+            if (near < FX_NEAR) return 0;
+            view_extents(lo, hi, up_v, &ymin, &ymax);
+        }
+        {
+            fx rx = right_v[0], rz = right_v[2];
+
+            xmin = FX_MUL(rx < 0 ? hi[0] : lo[0], rx) + FX_MUL(rz < 0 ? hi[2] : lo[2], rz);
+            xmax = FX_MUL(rx < 0 ? lo[0] : hi[0], rx) + FX_MUL(rz < 0 ? lo[2] : hi[2], rz);
+        }
+    }
+    if (wide_zoom) {
+        fx safe = (1 << 29) >> zoom_shift;
+
+        if (xmin < -safe || xmax > safe || ymin < -safe || ymax > safe)
+            return 0;
+    }
+    xmin = (xmin << zoom_shift) + eye_dx;
+    xmax = (xmax << zoom_shift) + eye_dx;
+    ymin <<= zoom_shift;
+    ymax <<= zoom_shift;
+    rnear = recip_focal(near);
+    rfar = recip_focal(far);
+    x0 = CX4 + MUL_HI(xmin, xmin < 0 ? rnear : rfar);
+    x1 = CX4 + MUL_HI(xmax, xmax > 0 ? rnear : rfar);
+    y0 = CY4 - MUL_HI(ymax, ymax > 0 ? rnear : rfar);
+    y1 = CY4 - MUL_HI(ymin, ymin < 0 ? rnear : rfar);
+    c0 = (x0 >> (4 + world_shift)) - 1;
+    c1 = (x1 >> (4 + world_shift)) + 1;
+    r0 = (y0 >> 4) - 1;
+    r1 = (y1 >> 4) + 1;
+    if (c0 < 0) c0 = 0;
+    if (c1 > world_cols - 1) c1 = world_cols - 1;
+    for (c = c0; c <= c1; c++) {
+        const column_spans *sp = &stereo_columns[c];
+        int32_t n = sp->n;
+
+        for (i = 0; i < n; i++) {
+            if (range_overlaps(sp->rows[i], r0, r1)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static void draw_list_stereo(uint32_t first, uint32_t count)
+{
+    uint32_t i;
+
+    for (i = 0; i < count && open_columns > 0; i++) {
+        draw_poly_stereo(&lvl->polys[first + i]);
+        inspect_render_progress();
+    }
+}
+
+static void walk_single_stereo(int32_t index, int planes, int near_branch)
+{
+#ifndef VBE_NO_STATS
+    uint32_t parent_depth = depth;
+#endif
+    while (index >= 0 && open_columns > 0) {
+        const vbe_node *n = &lvl->nodes[index];
+        unsigned marks = bb_active ? billboard_marks(index) : 0u;
+        int32_t near_child, far_child, back;
+        uint32_t first, count;
+        fx side;
+
+        VBE_COUNT(nodes_visited);
+        inspect_render_progress();
+        if (!(marks & 4u)) {
+            if (planes && (planes = frustum_planes(n, (unsigned)planes)) < 0) {
+                VBE_COUNT(nodes_frustum_culled);
+                break;
+            }
+            if (!near_branch && n->subtree_polys >= VBE_OCC_MIN && occluded_stereo(n)) {
+                VBE_COUNT(nodes_occlusion_culled);
+                break;
+            }
+        }
+#ifndef VBE_NO_STATS
+        if (++depth > st->max_depth) st->max_depth = depth;
+#endif
+        side = node_plane_side(n, eye_x, eye_y, eye_z);
+        back = side < 0;
+        near_child = back ? n->back : n->front;
+        far_child = back ? n->front : n->back;
+        first = n->poly_first + (back ? n->front_count : 0);
+        count = back ? n->back_count : n->front_count;
+
+        if (near_child >= 0) walk_single_stereo(near_child, planes, 1);
+        else if (marks & (1u << back)) draw_slot(index * 2 + back);
+        if (count) draw_list_stereo(first, count);
+        if (far_child < 0 && (marks & (1u << (back ^ 1))))
+            draw_slot(index * 2 + (back ^ 1));
+        index = far_child;
+        near_branch = 0;
+    }
+#ifndef VBE_NO_STATS
+    depth = parent_depth;
+#endif
+}
+
+static void render_background_stereo(void)
+{
+    const vbe_level *world = lvl;
+    fx x = cam_x, y = cam_y, z = cam_z;
+    int saved_bb = bb_active;
+
+    bb_active = 0;
+    lvl = background;
+#ifdef HALO_DISTANT_RING
+    if (distant_background && !zoom_shift)
+        lvl = distant_background;
+#endif
+    cam_x = cam_y = cam_z = 0;
+    eye_x = -FX_MUL(eye_dx >> zoom_shift, right_v[0]);
+    eye_y = 0;
+    eye_z = -FX_MUL(eye_dx >> zoom_shift, right_v[2]);
+    frame_tag ^= 0x80000000u;
+    set_view_planes();
+    walk_single_stereo(lvl->root, (fwd_v[1] >= -FX_ONE / 6 && fwd_v[1] <= FX_ONE / 6) ?
+         FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
+    frame_tag ^= 0x80000000u;
+    cam_x = x;
+    cam_y = y;
+    cam_z = z;
+    lvl = world;
+    bb_active = saved_bb;
+}
+
+typedef struct {
+    uint32_t *target;
+    column_spans *columns;
+    fx dx, x, y, z, distances[5];
+    int open, index;
+} stereo_eye_state;
+
+static inline void select_stereo_eye(stereo_eye_state *e, int planes)
+{
+    fb = e->target;
+    eye_dx = e->dx;
+    eye_index = e->index;
+    stereo_columns = e->columns;
+    open_columns = e->open;
+    if (planes) {
+        eye_x = e->x; eye_y = e->y; eye_z = e->z;
+        memcpy(plane_d, e->distances, sizeof(plane_d));
+    }
+}
+
+static void stereo_slot(int32_t slot, stereo_eye_state eyes[2])
+{
+    for (int eye = 0; eye < 2; ++eye) {
+        if (eyes[eye].open <= 0) continue;
+        select_stereo_eye(&eyes[eye], 0);
+        draw_slot(slot);
+        eyes[eye].open = open_columns;
+    }
+}
+
+static void stereo_list(uint32_t first, uint32_t count, stereo_eye_state eyes[2])
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        for (int eye = 0; eye < 2; ++eye) {
+            if (eyes[eye].open <= 0) continue;
+            select_stereo_eye(&eyes[eye], 0);
+            draw_poly_stereo(&lvl->polys[first + i]);
+            eyes[eye].open = open_columns;
+        }
+        inspect_render_progress();
+    }
+}
+
+/* Frustum normals and chosen box corners are equal for the two eyes;
+ * only the plane distances differ. Preserve both original comparisons. */
+static void frustum_planes_pair(const vbe_node *node, int pending[2],
+                                const stereo_eye_state eyes[2])
+{
+    unsigned mask = (unsigned)(pending[0] | pending[1]);
+
+    for (unsigned i = 0, bit = 1; mask >= bit; ++i, bit <<= 1) {
+        if (!(mask & bit)) continue;
+        const fx *n = plane_n[i];
+        const uint8_t *corner = far_corner[i];
+        fx px = vbe_bound(lvl, corner[0] ? node->max[0] : node->min[0]);
+        fx pz = vbe_bound(lvl, corner[2] ? node->max[2] : node->min[2]);
+        fx maximum = FX_MUL(n[0], px) + FX_MUL(n[2], pz);
+        if (!(level_camera && i < 3)) {
+            fx py = vbe_bound(lvl, corner[1] ? node->max[1] : node->min[1]);
+            maximum += FX_MUL(n[1], py);
+        }
+        unsigned remaining = 0;
+        for (int eye = 0; eye < 2; ++eye) {
+            if (pending[eye] < 0 || !(pending[eye] & bit)) continue;
+            if (maximum < eyes[eye].distances[i]) pending[eye] = -1;
+            else remaining |= 1u << eye;
+        }
+        if (!remaining) continue;
+        px = vbe_bound(lvl, corner[0] ? node->min[0] : node->max[0]);
+        pz = vbe_bound(lvl, corner[2] ? node->min[2] : node->max[2]);
+        fx minimum = FX_MUL(n[0], px) + FX_MUL(n[2], pz);
+        if (!(level_camera && i < 3)) {
+            fx py = vbe_bound(lvl, corner[1] ? node->min[1] : node->max[1]);
+            minimum += FX_MUL(n[1], py);
+        }
+        for (int eye = 0; eye < 2; ++eye)
+            if ((remaining & (1u << eye)) && minimum >= eyes[eye].distances[i])
+                pending[eye] &= ~bit;
+    }
+}
+
+static __attribute__((noinline)) unsigned occluded_pair(const vbe_node *node, const stereo_eye_state eyes[2])
+{
+    const fx lo[3] = {vbe_bound(lvl, node->min[0]) - cam_x, vbe_bound(lvl, node->min[1]) - cam_y,
+                     vbe_bound(lvl, node->min[2]) - cam_z};
+    const fx hi[3] = {vbe_bound(lvl, node->max[0]) - cam_x, vbe_bound(lvl, node->max[1]) - cam_y,
+                     vbe_bound(lvl, node->max[2]) - cam_z};
+    int32_t c0, c1, r0, r1, c, i;
+    int32_t x0, x1, y0, y1, rnear, rfar;
+    fx near, far, xmin, xmax, ymin, ymax;
+
+    if (cardinal_yaw >= 0) {
+        int d = cardinal_yaw & 1 ? 0 : 2;
+        int x = 2 - d;
+        int reverse_x = cardinal_yaw == 1 || cardinal_yaw == 2;
+
+        near = cardinal_yaw & 2 ? -hi[d] : lo[d];
+        if (near < FX_NEAR) return 0;
+        far = cardinal_yaw & 2 ? -lo[d] : hi[d];
+        xmin = reverse_x ? -hi[x] : lo[x];
+        xmax = reverse_x ? -lo[x] : hi[x];
+        ymin = lo[1];
+        ymax = hi[1];
+    } else {
+        if (level_camera) {
+            fx zx = fwd_v[0], zz = fwd_v[2];
+
+            near = FX_MUL(zx < 0 ? hi[0] : lo[0], zx) + FX_MUL(zz < 0 ? hi[2] : lo[2], zz);
+            if (near < FX_NEAR) return 0;
+            far = FX_MUL(zx < 0 ? lo[0] : hi[0], zx) + FX_MUL(zz < 0 ? lo[2] : hi[2], zz);
+            ymin = lo[1];
+            ymax = hi[1];
+        } else {
+            view_extents(lo, hi, fwd_v, &near, &far);
+            if (near < FX_NEAR) return 0;
+            view_extents(lo, hi, up_v, &ymin, &ymax);
+        }
+        {
+            fx rx = right_v[0], rz = right_v[2];
+
+            xmin = FX_MUL(rx < 0 ? hi[0] : lo[0], rx) + FX_MUL(rz < 0 ? hi[2] : lo[2], rz);
+            xmax = FX_MUL(rx < 0 ? lo[0] : hi[0], rx) + FX_MUL(rz < 0 ? lo[2] : hi[2], rz);
+        }
+    }
+    if (wide_zoom) {
+        fx safe = (1 << 29) >> zoom_shift;
+
+        if (xmin < -safe || xmax > safe || ymin < -safe || ymax > safe)
+            return 0;
+    }
+
+    xmin <<= zoom_shift;
+    xmax <<= zoom_shift;
+    ymin <<= zoom_shift;
+    ymax <<= zoom_shift;
+    rnear = recip_focal(near);
+    rfar = recip_focal(far);
+    y0 = CY4 - MUL_HI(ymax, ymax > 0 ? rnear : rfar);
+    y1 = CY4 - MUL_HI(ymin, ymin < 0 ? rnear : rfar);
+    r0 = (y0 >> 4) - 1;
+    r1 = (y1 >> 4) + 1;
+    unsigned rejected = 0;
+    for (int eye = 0; eye < 2; ++eye) {
+        fx left = xmin + eyes[eye].dx, right = xmax + eyes[eye].dx;
+        x0 = CX4 + MUL_HI(left, left < 0 ? rnear : rfar);
+        x1 = CX4 + MUL_HI(right, right > 0 ? rnear : rfar);
+        c0 = (x0 >> (4 + world_shift)) - 1;
+        c1 = (x1 >> (4 + world_shift)) + 1;
+        if (c0 < 0) c0 = 0;
+        if (c1 > world_cols - 1) c1 = world_cols - 1;
+        int visible = 0;
+        for (c = c0; c <= c1 && !visible; ++c) {
+            const column_spans *sp = &eyes[eye].columns[c];
+            for (i = 0; i < sp->n; ++i) {
+                if (range_overlaps(sp->rows[i], r0, r1)) {
+                    visible = 1;
+                    break;
+                }
+            }
+        }
+        if (!visible) rejected |= 1u << eye;
+    }
+    return rejected;
+}
+
+static int32_t finish_stereo_node(int32_t index, int back, stereo_eye_state eyes[2])
+{
+    const vbe_node *n = &lvl->nodes[index];
+    unsigned marks = bb_active ? billboard_marks(index) : 0u;
+    uint32_t first = n->poly_first + (back ? n->front_count : 0);
+    uint32_t count = back ? n->back_count : n->front_count;
+    int32_t far_child = back ? n->front : n->back;
+
+    if (count) stereo_list(first, count, eyes);
+    if (far_child < 0 && (marks & (1u << (back ^ 1))))
+        stereo_slot(index * 2 + (back ^ 1), eyes);
+    return far_child;
+}
+
+/* Save only the pending node, its two plane masks and its facing choice.
+ * A bounded explicit stack avoids one large C frame for every near child.
+ * If its capacity is reached, the original per-eye walker finishes that
+ * whole untouched subtree before pending parents resume. */
+static void walk_stereo(int32_t index, int left_planes, int right_planes,
+                        int near_branch, stereo_eye_state eyes[2])
+{
+    uint32_t pending[128];
+    unsigned count = 0;
+
+    for (;;) {
+        while (index >= 0) {
+            const vbe_node *n = &lvl->nodes[index];
+            int planes[2] = {left_planes, right_planes};
+            unsigned active = 0, marks = bb_active ? billboard_marks(index) : 0u;
+
+            inspect_render_progress();
+            if (eyes[0].open <= 0 && eyes[1].open <= 0) return;
+            if (eyes[0].open <= 0 || eyes[1].open <= 0) {
+                for (int eye = 0; eye < 2; ++eye) {
+                    if (eyes[eye].open <= 0) continue;
+                    select_stereo_eye(&eyes[eye], 1);
+                    walk_single_stereo(index, planes[eye], near_branch);
+                    eyes[eye].open = open_columns;
+                }
+                break;
+            }
+            if (!(marks & 4u)) frustum_planes_pair(n, planes, eyes);
+            for (int eye = 0; eye < 2; ++eye) {
+                VBE_COUNT(nodes_visited);
+                if (planes[eye] < 0) {
+                    VBE_COUNT(nodes_frustum_culled);
+                    continue;
+                }
+                active |= 1u << eye;
+            }
+            if (active == 3u && !(marks & 4u) && !near_branch && n->subtree_polys >= VBE_OCC_MIN) {
+                unsigned rejected = occluded_pair(n, eyes);
+#ifndef VBE_NO_STATS
+                if (rejected & 1u) VBE_COUNT(nodes_occlusion_culled);
+                if (rejected & 2u) VBE_COUNT(nodes_occlusion_culled);
+#endif
+                active &= ~rejected;
+            }
+            if (!active) break;
+            if (active != 3u || count == 128u) {
+                for (int eye = 0; eye < 2; ++eye) {
+                    if (!(active & (1u << eye))) continue;
+                    select_stereo_eye(&eyes[eye], 1);
+                    walk_single_stereo(index, planes[eye], near_branch);
+                    eyes[eye].open = open_columns;
+                }
+                break;
+            }
+            int back[2];
+            fx base = -n->d;
+            if (n->ny) base += n->ny == FX_ONE ? eyes[0].y : (n->ny == -FX_ONE ? -eyes[0].y : FX_MUL(n->ny, eyes[0].y));
+            if (n->nx == 0 && n->nz == 0) {
+                back[0] = back[1] = base < 0;
+            } else {
+                for (int eye = 0; eye < 2; ++eye) {
+                    fx side = base;
+                    if (n->nx) side += n->nx == FX_ONE ? eyes[eye].x : (n->nx == -FX_ONE ? -eyes[eye].x : FX_MUL(n->nx, eyes[eye].x));
+                    if (n->nz) side += n->nz == FX_ONE ? eyes[eye].z : (n->nz == -FX_ONE ? -eyes[eye].z : FX_MUL(n->nz, eyes[eye].z));
+                    back[eye] = side < 0;
+                }
+            }
+            if (back[0] != back[1]) {
+                for (int eye = 0; eye < 2; ++eye) {
+                    select_stereo_eye(&eyes[eye], 1);
+                    walk_single_stereo(index, planes[eye], near_branch);
+                    eyes[eye].open = open_columns;
+                }
+                break;
+            }
+            int side = back[0];
+            int32_t near_child = side ? n->back : n->front;
+            if (near_child >= 0) {
+                pending[count++] = ((uint32_t)index << 11) | (unsigned)planes[0] |
+                                   ((unsigned)planes[1] << 5) | ((unsigned)side << 10);
+                index = near_child;
+                left_planes = planes[0]; right_planes = planes[1];
+                near_branch = 1;
+                continue;
+            }
+            if (marks & (1u << side)) stereo_slot(index * 2 + side, eyes);
+            index = finish_stereo_node(index, side, eyes);
+            left_planes = planes[0]; right_planes = planes[1];
+            near_branch = 0;
+        }
+        if (!count) return;
+        uint32_t frame = pending[--count];
+        index = (int32_t)(frame >> 11);
+        left_planes = frame & 31u;
+        right_planes = (frame >> 5) & 31u;
+        index = finish_stereo_node(index, (frame >> 10) & 1u, eyes);
+        near_branch = 0;
+    }
+}
+
+static void render_stereo_shared(uint32_t *left, uint32_t *right)
+{
+    stereo_eye_state eyes[2];
+
+    for (int eye = 0; eye < 2; ++eye) {
+        stereo_eye_state *e = &eyes[eye];
+        e->target = eye ? right : left;
+        e->dx = eye ? -stereo_dx : stereo_dx;
+        e->index = eye;
+        e->columns = spans + eye * world_cols;
+        e->x = cam_x - FX_MUL(e->dx >> zoom_shift, right_v[0]);
+        e->y = cam_y - FX_MUL(e->dx >> zoom_shift, right_v[1]);
+        e->z = cam_z - FX_MUL(e->dx >> zoom_shift, right_v[2]);
+        e->open = world_cols;
+        select_stereo_eye(e, 0);
+        eye_x = e->x; eye_y = e->y; eye_z = e->z;
+        for (int i = 0; i < world_cols; ++i) {
+            stereo_columns[i].n = 1;
+            stereo_columns[i].rows[0] = row_range(0, VBE_H);
+        }
+        set_view_planes();
+        memcpy(e->distances, plane_d, sizeof(plane_d));
+    }
+    int planes = (fwd_v[1] >= -FX_ONE / 6 && fwd_v[1] <= FX_ONE / 6) ? FRUSTUM_HORIZONTAL : FRUSTUM_ALL;
+    walk_stereo(lvl->root, planes, planes, 0, eyes);
+    if (bb_active) clear_billboard_marks();
+    for (int eye = 0; eye < 2; ++eye) {
+        if (show_sky && background && eyes[eye].open > 0) {
+            select_stereo_eye(&eyes[eye], 1);
+            render_background_stereo();
+        }
+    }
+    stereo_columns = spans;
+}
+#endif
+
 static void render_background(void)
 {
     const vbe_level *world = lvl;
     fx x = cam_x, y = cam_y, z = cam_z;
+    int saved_bb = bb_active;
 
+    bb_active = 0;
     lvl = background;
 #ifdef HALO_DISTANT_RING
     if (distant_background && !zoom_shift)
@@ -2102,6 +2951,7 @@ static void render_background(void)
     cam_y = y;
     cam_z = z;
     lvl = world;
+    bb_active = saved_bb;
 }
 
 void vbe_render(const vbe_level *level, const vbe_camera *camera,
@@ -2149,19 +2999,33 @@ void vbe_render(const vbe_level *level, const vbe_camera *camera,
 
     {
         stereo_dx = camera->eye_half << zoom_shift;
-        place_billboards(stereo_dx < 0 ? -stereo_dx : stereo_dx);
+        if (bb_count)
+            place_billboards(stereo_dx < 0 ? -stereo_dx : stereo_dx);
+        else
+            bb_active = 0;
         /* The left eye sits to the left, so scene points move right in view. */
-        render_eye(left, stereo_dx, 0);
+#if !defined(VBE_SURFACE_TEXTURES) && !defined(VBE_WALL_TEXTURES) && !defined(VBE_STEREO_SPANS)
+#if VBE_MAX_NODES > 16384
         if (stereo_dx) {
-            if (show_sky && background && open_columns > 0) {
-                clear_billboard_marks();
-                render_background();
-                place_billboards(stereo_dx < 0 ? -stereo_dx : stereo_dx);
+#else
+        if (stereo_dx && world_cols * 2 <= VBE_COLS) {
+#endif
+            render_stereo_shared(left, right);
+        } else
+#endif
+        {
+            render_eye(left, stereo_dx, 0);
+            if (stereo_dx) {
+                if (show_sky && background && open_columns > 0) {
+                    if (bb_active) clear_billboard_marks();
+                    render_background();
+                    if (bb_count) place_billboards(stereo_dx < 0 ? -stereo_dx : stereo_dx);
+                }
+                render_eye(right, -stereo_dx, 1);
             }
-            render_eye(right, -stereo_dx, 1);
+            if (bb_active) clear_billboard_marks();
+            if (show_sky && background && open_columns > 0) render_background();
         }
-        clear_billboard_marks();
-        if (show_sky && background && open_columns > 0) render_background();
         if (!stereo_dx) {
             int column, row;
             for (column = 0; column < VBE_W; ++column) {

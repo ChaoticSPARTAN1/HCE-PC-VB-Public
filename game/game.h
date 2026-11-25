@@ -29,10 +29,11 @@ enum { HALO_ITEM_HEALTH = 12, HALO_ITEM_OVERSHIELD, HALO_ITEM_CAMO, HALO_ITEM_CO
 #endif
 #ifdef HALO_IMPORT
 #define MAX_VEHICLES 48
+#define MAX_EFFECTS  16
 #else
 #define MAX_VEHICLES 4
-#endif
 #define MAX_EFFECTS  8
+#endif
 #define NO_ACTOR     (-1)
 
 #ifdef HALO_IMPORT
@@ -78,6 +79,9 @@ static inline unsigned halo_throw_pose(unsigned remaining)
 #define HALO_PLASMA_STICK_FX 18
 #define HALO_NEEDLE_POP_FX 19
 #define HALO_NEEDLE_SUPER_FX 20
+#define HALO_SHIELD_SPARK_FX 21
+#define HALO_BLOOD_SPRAY_FX 22
+#define HALO_SCORCH_FX 23
 enum { HALO_MAT_UNKNOWN, HALO_MAT_DIRT, HALO_MAT_SAND, HALO_MAT_STONE,
        HALO_MAT_METAL, HALO_MAT_WATER, HALO_MAT_LEAVES, HALO_MAT_COUNT };
 enum { HALO_IMPACT_PISTOL = HALO_W_PISTOL, HALO_IMPACT_AR = HALO_W_ASSAULT_RIFLE,
@@ -85,6 +89,7 @@ enum { HALO_IMPACT_PISTOL = HALO_W_PISTOL, HALO_IMPACT_AR = HALO_W_ASSAULT_RIFLE
        HALO_IMPACT_HOG, HALO_IMPACT_COAX, HALO_IMPACT_PLASMA_RIFLE,
        HALO_IMPACT_PLASMA_PISTOL, HALO_IMPACT_GHOST, HALO_IMPACT_NEEDLE, HALO_IMPACT_TYPES };
 extern const uint8_t halo_material_effects[HALO_IMPACT_TYPES][HALO_MAT_COUNT];
+extern const uint8_t halo_charged_water_fx;
 #endif
 
 /* What an actor wants this tick: the only thing that crosses the link. */
@@ -183,6 +188,15 @@ typedef struct {
     uint8_t slayer_speed_percent;
     int8_t last_vehicle;
     uint8_t vehicle_exit_protect;
+    uint8_t shield_fx_ticks;
+    uint8_t shield_fx_kind;
+    uint8_t shield_recharge_row;
+    uint8_t sniper_bolt;
+    uint8_t recoil_ticks;
+    uint8_t shell_bump_ticks;
+    uint8_t shield_low_cool;
+    uint8_t visor_flash_ticks, visor_flash_kind;
+    uint8_t shotgun_pump_pending;
 #endif
     fx      last_x, last_z;
 } actor;
@@ -246,6 +260,7 @@ typedef struct {
     uint8_t kind, team, alive, fired;
     int8_t  seat[VEHICLE_SEATS];
 #ifdef HALO_IMPORT
+    uint8_t recoil_ticks;
     int32_t gun_yaw16, gun_pitch16;
     fx tread_speed, tread_turn;
     uint16_t gun_phase;
@@ -253,9 +268,35 @@ typedef struct {
 #endif
 } vehicle;
 
+#ifdef HALO_IMPORT
+#define EFFECT_FLAG_PERSIST     1u
+#define EFFECT_FLAG_BLOOD       2u
+#define EFFECT_FLAG_SHIELD      4u
+#define EFFECT_FLAG_SMALL_DECAL 8u
+
+#define MAX_TRACERS 12
+enum {
+    TRACER_NONE = 0,
+    TRACER_BULLET = 1,
+    TRACER_SNIPER = 2,
+    TRACER_CHAINGUN = 3,
+    TRACER_SHARD_BURST = 4,
+    TRACER_PLASMA = 5
+};
+typedef struct {
+    fx x0, y0, z0;
+    fx x1, y1, z1;
+    uint8_t kind, age, max_age, pad;
+} halo_tracer;
+#endif
+
 typedef struct {
     fx      x, y, z;
     uint8_t kind, age;
+#ifdef HALO_IMPORT
+    int8_t  owner;
+    uint8_t flags;
+#endif
 } effect;
 
 typedef struct {
@@ -386,6 +427,24 @@ fx       fx_dist2d(fx dx, fx dz);
 fx       fx_dist3d(fx dx, fx dy, fx dz);
 uint32_t game_rand(void);
 
+static inline fx fx_ratio(fx num, fx den)
+{
+    uint32_t n = (uint32_t)num, d = (uint32_t)den;
+    fx result;
+
+    if (num <= 0) return 0;
+    if (n >= d || d == 0) return FX_ONE;
+    if (n < 0x10000u) return (fx)((n << 16) / d);
+    if (n < 0x01000000u) {
+        uint32_t ds = d >> 8;
+        result = ds ? (fx)((n << 8) / ds) : FX_ONE;
+    } else {
+        uint32_t ds = d >> 16;
+        result = ds ? (fx)(n / ds) : FX_ONE;
+    }
+    return result > FX_ONE ? FX_ONE : result;
+}
+
 /* world.c */
 int      world_load(int index);
 int      world_arena_count(void);
@@ -418,6 +477,8 @@ void halo_fire_sound(int owner, unsigned wave, fx x, fx y, fx z);
 void halo_world_sound(unsigned wave, fx x, fx y, fx z, int kind);
 void halo_projectile_sound(int type, int material, fx x, fx y, fx z);
 void halo_queue_sound(unsigned wave);
+void halo_audio_loop_sound(unsigned cue);
+void halo_audio_stop_sound(unsigned cue);
 void halo_feedback_sound(unsigned wave);
 void halo_announce(unsigned wave);
 void halo_flame_audio(int owner);
@@ -427,6 +488,7 @@ enum { HALO_SOUND_FIRE, HALO_SOUND_RELOAD, HALO_SOUND_MELEE, HALO_SOUND_VENT };
 enum { HALO_WORLD_IMPACT, HALO_WORLD_FIRE, HALO_WORLD_BLAST };
 enum { HALO_SOUND_ARMOR = HALO_MAT_COUNT, HALO_SOUND_SHIELD };
 #define HALO_SOUND_TURRET HALO_IMPACT_TYPES
+#define HALO_SOUND_CHARGED (HALO_SOUND_TURRET + 1)
 extern const vbe_sprite halo_projectile_sprites[];
 extern const vbe_sprite halo_turret_sprites[];
 extern const vbe_sprite halo_warthog_sprites[];
@@ -445,6 +507,9 @@ void     sim_tick(const actor_cmd *cmds);
 void     sim_spawn(int index);
 void     sim_damage(int victim, int attacker, int amount, int shield_pct);
 void     sim_effect(fx x, fx y, fx z, int kind);
+#ifdef HALO_IMPORT
+void     sim_effect_owned(int kind, fx x, fx y, fx z, int owner, uint8_t flags);
+#endif
 void     sim_hitscan(int shooter, const fx from[3], const fx aim[3], const weapon_def *w,
                      int attacker);
 void     sim_launch(int owner, int kind, const fx from[3], const fx dir[3], fx speed, int damage,
@@ -483,6 +548,10 @@ void     view_clear_actor_shots(void);
 void     hud_text(uint32_t *fb, int x, int y, const char *text, int shade);
 void     hud_number(uint32_t *fb, int x, int y, int value, int shade);
 void     hud_rect(uint32_t *fb, int x, int y, int w, int h, int shade);
+#ifdef HALO_COOPERATIVE_RENDER
+void hud_draw_local_frame(int player, uint32_t *left, uint32_t *right, int depth,
+                          int visor_depth, int flash, int scores, int wheel, int wedge);
+#endif
 void     hud_draw(int player, uint32_t *fb, int weapon_depth, int visor_depth, int charge_flash);
 void     hud_wheel(uint32_t *fb, int selected, int sandbox);
 void     hud_scores(uint32_t *fb, int player, int depth);
@@ -517,7 +586,7 @@ extern player_profile profile;
 enum { HALO_PROFILE_NAME_BYTES = sizeof profile.name };
 int      menu_valid_profile_name(const char *name);
 const char *link_peer_name(void);
-enum { VIDEO_FAST_WORLD = 1, VIDEO_HIDE_RING = 2 };
+enum { VIDEO_FAST_WORLD = 1, VIDEO_HIDE_RING = 2, VIDEO_DURING_DRAW_SIM = 4 };
 enum { MENU_STAY, MENU_RESUME, MENU_LEAVE, MENU_REMATCH };
 void     menu_pause_begin(void);
 int      menu_pause_tick(uint32_t pressed);
@@ -525,7 +594,7 @@ void     menu_pause_draw(uint32_t *fb, int shift);
 int      menu_result_tick(uint32_t pressed, int linked, int lost);
 void     menu_result_draw(uint32_t *fb, int player, int linked, int lost, int ready, int shift);
 void     menu_waypoint(uint32_t *fb, unsigned kind, int x, int y);
-void     menu_damage_arrow(uint32_t *fb, unsigned direction);
+void     menu_damage_arrow(uint32_t *fb, unsigned direction, int shift);
 #endif
 
 void     menu_init(void);
@@ -601,8 +670,21 @@ typedef struct {
     uint8_t count, frame_ticks, size_quarters;
 } halo_fx_anim;
 extern const halo_fx_anim halo_effects[];
+extern const uint8_t halo_shield_noise[64];
+typedef struct {
+    uint16_t x0, y0, w, h;
+    const uint8_t *bits;
+} halo_arm_mask;
+extern const halo_arm_mask * const halo_fp_arm_masks[WEAPON_COUNT][2];
 extern const fx halo_eye_half;
 extern uint32_t halo_drawn_poses;
+extern halo_tracer halo_tracers[MAX_TRACERS];
+extern uint8_t halo_streak_kind;
+extern uint8_t halo_streak_ticks;
+extern uint8_t halo_target_shield;
+extern uint8_t halo_target_health;
+extern uint8_t halo_target_over;
+void sim_tracer(const fx from[3], const fx to[3], uint8_t kind, uint8_t max_age);
 #endif
 
 #endif
