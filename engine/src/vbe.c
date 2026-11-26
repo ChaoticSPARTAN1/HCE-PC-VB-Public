@@ -16,6 +16,7 @@
 #endif
 
 #include "sintab.h"
+#include "vbe_recip.h"
 
 #define CX4 (192 * 16) /* screen centre in 28.4 */
 #define CY4 (112 * 16)
@@ -160,6 +161,7 @@ static uint32_t *fb;
 static uint32_t frame_tag;
 static int      spread_ready;
 static int32_t  open_columns;
+static uint32_t walk_work;
 static fx       eye_dx;          /* added to view x for the current eye */
 static fx       stereo_dx;
 static int      eye_index;
@@ -559,10 +561,108 @@ uint32_t vbe_work_bytes(void)
     return bytes;
 }
 
-static int32_t recip_focal(fx z)
+static const uint32_t occl_recip_hi[64] = {
+    0x30000000u, 0x2f42f430u, 0x2e8ba2f0u, 0x2dd9ca90u, 0x2d2d2d30u, 0x2c8590c0u, 0x2be2be30u, 0x2b4481d0u,
+    0x2aaaaab0u, 0x2a150a90u, 0x298375a0u, 0x28f5c290u, 0x286bca20u, 0x27e56720u, 0x27627630u, 0x26e2d5e0u,
+    0x26666670u, 0x25ed0980u, 0x2576a260u, 0x250315a0u, 0x24924930u, 0x24242430u, 0x23b88ef0u, 0x234f72d0u,
+    0x22e8ba30u, 0x22845090u, 0x22222230u, 0x21c21c30u, 0x21642c90u, 0x21084220u, 0x20ae4c50u, 0x20563b50u,
+    0x20000000u, 0x1fab8bf0u, 0x1f58d100u, 0x1f07c200u, 0x1eb851f0u, 0x1e6a74a0u, 0x1e1e1e20u, 0x1dd34320u,
+    0x1d89d8a0u, 0x1d41d420u, 0x1cfb2b80u, 0x1cb5d4f0u, 0x1c71c720u, 0x1c2ef900u, 0x1bed61c0u, 0x1bacf920u,
+    0x1b6db6e0u, 0x1b2f9350u, 0x1af286c0u, 0x1ab68a10u, 0x1a7b9620u, 0x1a41a420u, 0x1a08ad90u, 0x19d0ac20u,
+    0x199999a0u, 0x19637030u, 0x192e2a00u, 0x18f9c190u, 0x18c63190u, 0x189374c0u, 0x18618620u, 0x183060d0u,
+};
+
+static const uint32_t occl_recip_lo[64] = {
+    0x2f42f420u, 0x2e8ba2e0u, 0x2dd9ca80u, 0x2d2d2d20u, 0x2c8590b0u, 0x2be2be20u, 0x2b4481c0u, 0x2aaaaaa0u,
+    0x2a150a80u, 0x29837590u, 0x28f5c280u, 0x286bca10u, 0x27e56710u, 0x27627620u, 0x26e2d5d0u, 0x26666660u,
+    0x25ed0970u, 0x2576a250u, 0x25031590u, 0x24924920u, 0x24242420u, 0x23b88ee0u, 0x234f72c0u, 0x22e8ba20u,
+    0x22845080u, 0x22222220u, 0x21c21c20u, 0x21642c80u, 0x21084210u, 0x20ae4c40u, 0x20563b40u, 0x20000000u,
+    0x1fab8be0u, 0x1f58d0f0u, 0x1f07c1f0u, 0x1eb851e0u, 0x1e6a7490u, 0x1e1e1e10u, 0x1dd34310u, 0x1d89d890u,
+    0x1d41d410u, 0x1cfb2b70u, 0x1cb5d4e0u, 0x1c71c710u, 0x1c2ef8f0u, 0x1bed61b0u, 0x1bacf910u, 0x1b6db6d0u,
+    0x1b2f9340u, 0x1af286b0u, 0x1ab68a00u, 0x1a7b9610u, 0x1a41a410u, 0x1a08ad80u, 0x19d0ac10u, 0x19999990u,
+    0x19637020u, 0x192e29f0u, 0x18f9c180u, 0x18c63180u, 0x189374b0u, 0x18618610u, 0x183060c0u, 0x18000000u,
+};
+
+static inline int32_t recip_occl_hi(fx z)
 {
-    /* 2^30 / (z * 2^10) = 2^20 / z, then scaled by the focal length. */
-    return (int32_t)((0x40000000u / (uint32_t)(z >> 6)) * 192u);
+    uint32_t d = (uint32_t)(z >> 6);
+    int sh = 0;
+
+    if (d >= 0x400000u) { d >>= 16; sh += 16; }
+    if (d >= 0x004000u) { d >>= 8;  sh += 8;  }
+    if (d >= 0x000400u) { d >>= 4;  sh += 4;  }
+    if (d >= 0x000100u) { d >>= 2;  sh += 2;  }
+    if (d >= 0x000080u) { d >>= 1;  sh += 1;  }
+    return (int32_t)(occl_recip_hi[d - 64u] >> (sh - 2));
+}
+
+static inline int32_t recip_occl_lo(fx z)
+{
+    uint32_t d = (uint32_t)(z >> 6);
+    int sh = 0;
+
+    if (d >= 0x400000u) { d >>= 16; sh += 16; }
+    if (d >= 0x004000u) { d >>= 8;  sh += 8;  }
+    if (d >= 0x000400u) { d >>= 4;  sh += 4;  }
+    if (d >= 0x000100u) { d >>= 2;  sh += 2;  }
+    if (d >= 0x000080u) { d >>= 1;  sh += 1;  }
+    return (int32_t)(occl_recip_lo[d - 64u] >> (sh - 2));
+}
+
+static inline int32_t recip_focal(fx z)
+{
+    uint32_t d = (uint32_t)(z >> 4);
+    int sh = 0;
+
+    if (d < 1024u) return (int32_t)proj_recip_1024[0];
+    if (d >= 0x04000000u) { d >>= 16; sh += 16; }
+    if (d >= 0x00040000u) { d >>= 8;  sh += 8;  }
+    if (d >= 0x00004000u) { d >>= 4;  sh += 4;  }
+    if (d >= 0x00001000u) { d >>= 2;  sh += 2;  }
+    if (d >= 0x00000800u) { d >>= 1;  sh += 1;  }
+    return (int32_t)(proj_recip_1024[d - 1024u] >> sh);
+}
+
+static const uint32_t edge_inv[256] = {
+    0x00000000u, 0x40000000u, 0x20000000u, 0x15555555u, 0x10000000u, 0x0ccccccdu, 0x0aaaaaabu, 0x09249249u,
+    0x08000000u, 0x071c71c7u, 0x06666666u, 0x05d1745du, 0x05555555u, 0x04ec4ec5u, 0x04924925u, 0x04444444u,
+    0x04000000u, 0x03c3c3c4u, 0x038e38e4u, 0x035e50d8u, 0x03333333u, 0x030c30c3u, 0x02e8ba2fu, 0x02c8590bu,
+    0x02aaaaabu, 0x028f5c29u, 0x02762762u, 0x025ed098u, 0x02492492u, 0x0234f72cu, 0x02222222u, 0x02108421u,
+    0x02000000u, 0x01f07c1fu, 0x01e1e1e2u, 0x01d41d42u, 0x01c71c72u, 0x01bacf91u, 0x01af286cu, 0x01a41a42u,
+    0x0199999au, 0x018f9c19u, 0x01861862u, 0x017d05f4u, 0x01745d17u, 0x016c16c1u, 0x01642c86u, 0x015c9883u,
+    0x01555555u, 0x014e5e0au, 0x0147ae14u, 0x01414141u, 0x013b13b1u, 0x013521d0u, 0x012f684cu, 0x0129e413u,
+    0x01249249u, 0x011f7048u, 0x011a7b96u, 0x0115b1e6u, 0x01111111u, 0x010c9715u, 0x01084211u, 0x01041041u,
+    0x01000000u, 0x00fc0fc1u, 0x00f83e10u, 0x00f4898du, 0x00f0f0f1u, 0x00ed7304u, 0x00ea0ea1u, 0x00e6c2b4u,
+    0x00e38e39u, 0x00e07038u, 0x00dd67c9u, 0x00da740eu, 0x00d79436u, 0x00d4c77bu, 0x00d20d21u, 0x00cf6475u,
+    0x00cccccdu, 0x00ca4588u, 0x00c7ce0cu, 0x00c565c8u, 0x00c30c31u, 0x00c0c0c1u, 0x00be82fau, 0x00bc5264u,
+    0x00ba2e8cu, 0x00b81703u, 0x00b60b61u, 0x00b40b41u, 0x00b21643u, 0x00b02c0bu, 0x00ae4c41u, 0x00ac7692u,
+    0x00aaaaabu, 0x00a8e83fu, 0x00a72f05u, 0x00a57eb5u, 0x00a3d70au, 0x00a237c3u, 0x00a0a0a1u, 0x009f1166u,
+    0x009d89d9u, 0x009c09c1u, 0x009a90e8u, 0x00991f1au, 0x0097b426u, 0x00964fdau, 0x0094f209u, 0x00939a86u,
+    0x00924925u, 0x0090fdbcu, 0x008fb824u, 0x008e7835u, 0x008d3dcbu, 0x008c08c1u, 0x008ad8f3u, 0x0089ae41u,
+    0x00888889u, 0x008767abu, 0x00864b8au, 0x00853408u, 0x00842108u, 0x0083126fu, 0x00820821u, 0x00810204u,
+    0x00800000u, 0x007f01fcu, 0x007e07e0u, 0x007d1196u, 0x007c1f08u, 0x007b301fu, 0x007a44c7u, 0x00795cebu,
+    0x00787878u, 0x0077975cu, 0x0076b982u, 0x0075ded9u, 0x00750750u, 0x007432d6u, 0x0073615au, 0x007292ccu,
+    0x0071c71cu, 0x0070fe3cu, 0x0070381cu, 0x006f74aeu, 0x006eb3e4u, 0x006df5b1u, 0x006d3a07u, 0x006c80d9u,
+    0x006bca1bu, 0x006b15c0u, 0x006a63beu, 0x0069b407u, 0x00690690u, 0x00685b50u, 0x0067b23au, 0x00670b45u,
+    0x00666666u, 0x0065c394u, 0x006522c4u, 0x006483edu, 0x0063e706u, 0x00634c06u, 0x0062b2e4u, 0x00621b98u,
+    0x00618618u, 0x0060f25eu, 0x00606060u, 0x005fd018u, 0x005f417du, 0x005eb488u, 0x005e2932u, 0x005d9f74u,
+    0x005d1746u, 0x005c90a2u, 0x005c0b81u, 0x005b87deu, 0x005b05b0u, 0x005a84f3u, 0x005a05a0u, 0x005987b2u,
+    0x00590b21u, 0x00588feau, 0x00581606u, 0x00579d6fu, 0x00572621u, 0x0056b016u, 0x00563b49u, 0x0055c7b5u,
+    0x00555555u, 0x0054e425u, 0x00547420u, 0x00540540u, 0x00539783u, 0x00532ae2u, 0x0052bf5bu, 0x005254e8u,
+    0x0051eb85u, 0x0051832fu, 0x00511be2u, 0x0050b599u, 0x00505050u, 0x004fec05u, 0x004f88b3u, 0x004f2657u,
+    0x004ec4ecu, 0x004e6471u, 0x004e04e0u, 0x004da638u, 0x004d4874u, 0x004ceb91u, 0x004c8f8du, 0x004c3464u,
+    0x004bda13u, 0x004b8097u, 0x004b27edu, 0x004ad013u, 0x004a7905u, 0x004a22c0u, 0x0049cd43u, 0x0049788au,
+    0x00492492u, 0x0048d15au, 0x00487edeu, 0x00482d1cu, 0x0047dc12u, 0x00478bbdu, 0x00473c1bu, 0x0046ed29u,
+    0x00469ee6u, 0x0046514eu, 0x00460460u, 0x0045b81au, 0x00456c79u, 0x0045217cu, 0x0044d720u, 0x00448d64u,
+    0x00444444u, 0x0043fbc0u, 0x0043b3d6u, 0x00436c83u, 0x004325c5u, 0x0042df9cu, 0x00429a04u, 0x004254fdu,
+    0x00421084u, 0x0041cc98u, 0x00418937u, 0x00414660u, 0x00410410u, 0x0040c247u, 0x00408102u, 0x00404040u,
+};
+
+static inline int32_t edge_slope(int32_t dy, int32_t dx)
+{
+    if ((uint32_t)dx < 256u && (uint32_t)(dy + 4096) < 8192u)
+        return MUL_HI(dy << 18, (int32_t)edge_inv[dx]);
+    return (int32_t)((dy * 65536) / dx);
 }
 
 /* A narrow FOV on long terrain can overflow scaled 16.16 coordinates.
@@ -654,18 +754,22 @@ static __attribute__((noinline)) void project_vertex(vcache_entry *e, uint32_t i
         fx x = cardinal_yaw & 1 ? -dz : dx;
         fx z = cardinal_yaw & 1 ? dx : dz;
 
-        e->x = (cardinal_yaw & 2 ? -x : x) << zoom_shift;
-        e->y = dy << zoom_shift;
+        e->x = cardinal_yaw & 2 ? -x : x;
+        e->y = dy;
         e->z = cardinal_yaw & 2 ? -z : z;
     } else {
-        e->x = (FX_MUL(dx, right_v[0]) + FX_MUL(dz, right_v[2])) << zoom_shift;
+        e->x = FX_MUL(dx, right_v[0]) + FX_MUL(dz, right_v[2]);
         e->z = FX_MUL(dx, fwd_v[0]) + FX_MUL(dz, fwd_v[2]);
         if (level_camera) {
-            e->y = dy << zoom_shift;
+            e->y = dy;
         } else {
-            e->y = (FX_MUL(dx, up_v[0]) + FX_MUL(dy, up_v[1]) + FX_MUL(dz, up_v[2])) << zoom_shift;
+            e->y = FX_MUL(dx, up_v[0]) + FX_MUL(dy, up_v[1]) + FX_MUL(dz, up_v[2]);
             e->z += FX_MUL(dy, fwd_v[1]);
         }
+    }
+    if (zoom_shift) {
+        e->x <<= zoom_shift;
+        e->y <<= zoom_shift;
     }
     if (e->z < FX_NEAR) code |= OC_NEAR;
     if (e->y > e->z) code |= OC_TOP;
@@ -674,13 +778,21 @@ static __attribute__((noinline)) void project_vertex(vcache_entry *e, uint32_t i
     if (e->y > vertical) code |= OC_OFFTOP;
     if (e->y < -vertical) code |= OC_OFFBOTTOM;
     e->code[0] = (uint8_t)(code | horizontal_code(e->x + stereo_dx, e->z));
+    if (!stereo_dx) {
+        if (!(e->code[0] & OC_CLIP)) {
+            int32_t rf = recip_focal(e->z);
+            e->sy = (int16_t)(CY4 - MUL_HI(e->y, rf));
+            e->sx[0] = (int16_t)((CX4 + MUL_HI(e->x, rf)) >> world_shift);
+        }
+        return;
+    }
     e->code[1] = (uint8_t)(code | horizontal_code(e->x - stereo_dx, e->z));
-    if (!(e->code[0] & OC_CLIP) || (stereo_dx && !(e->code[1] & OC_CLIP))) {
+    if (!(e->code[0] & OC_CLIP) || !(e->code[1] & OC_CLIP)) {
         int32_t rf = recip_focal(e->z);
         e->sy = (int16_t)(CY4 - MUL_HI(e->y, rf));
         if (!(e->code[0] & OC_CLIP))
             e->sx[0] = (int16_t)((CX4 + MUL_HI(e->x + stereo_dx, rf)) >> world_shift);
-        if (stereo_dx && !(e->code[1] & OC_CLIP))
+        if (!(e->code[1] & OC_CLIP))
             e->sx[1] = (int16_t)((CX4 + MUL_HI(e->x - stereo_dx, rf)) >> world_shift);
     }
 }
@@ -841,7 +953,7 @@ static void walk_edge(int32_t xa, int32_t ya, int32_t xb, int32_t yb, int16_t *t
     if (c0 >= c1) {
         return;
     }
-    slope = (int32_t)(((yb - ya) * 65536) / (xb - xa));
+    slope = edge_slope(yb - ya, xb - xa);
     y = (ya << 12) + mul_shift(slope, c0 * 16 + 8 - xa, 4) + 0x7FFF;
     if (ya >= 0 && yb >= 0 && ya <= VBE_H * 16 && yb <= VBE_H * 16) {
         for (c = c0; c < c1; c++) { /* both ends on screen: no clamping needed */
@@ -858,6 +970,12 @@ static void walk_edge(int32_t xa, int32_t ya, int32_t xb, int32_t yb, int16_t *t
         }
     }
 }
+
+#if !defined(VBE_SURFACE_TEXTURES) && VBE_XSHIFT
+#define VBE_DEFERRED_EXPAND 1
+#else
+#define VBE_DEFERRED_EXPAND 0
+#endif
 
 /* Writes rows [y0, y1) of one logical column. Nothing has been drawn there yet
  * and the buffer arrives zeroed, so whole words store directly and edges merge. */
@@ -883,48 +1001,52 @@ static inline void write_span(uint32_t *col, int32_t y0, int32_t y1, uint32_t pa
             if (w == w0) value &= m0;
             if (w == w1) value &= m1;
             col[w] |= value;
+#if !VBE_DEFERRED_EXPAND
             col[w + VBE_FB_STRIDE] |= value;
             if (world_shift == 2) {
                 col[w + 2 * VBE_FB_STRIDE] |= value;
                 col[w + 3 * VBE_FB_STRIDE] |= value;
             }
+#endif
         }
         return;
     }
+#else
+    (void)ink;
 #endif
     if (w0 == w1) {
         uint32_t v = pat & m0 & m1;
         col[w0] |= v;
-#if VBE_XSHIFT
+#if VBE_XSHIFT && !VBE_DEFERRED_EXPAND
         col[w0 + VBE_FB_STRIDE] |= v;
-#endif
         if (world_shift == 2) {
             col[w0 + 2 * VBE_FB_STRIDE] |= v;
             col[w0 + 3 * VBE_FB_STRIDE] |= v;
         }
+#endif
         return;
     }
     col[w0] |= pat & m0;
     col[w1] |= pat & m1;
-#if VBE_XSHIFT
+#if VBE_XSHIFT && !VBE_DEFERRED_EXPAND
     col[w0 + VBE_FB_STRIDE] |= pat & m0;
     col[w1 + VBE_FB_STRIDE] |= pat & m1;
-#endif
     if (world_shift == 2) {
         col[w0 + 2 * VBE_FB_STRIDE] |= pat & m0;
         col[w1 + 2 * VBE_FB_STRIDE] |= pat & m1;
         col[w0 + 3 * VBE_FB_STRIDE] |= pat & m0;
         col[w1 + 3 * VBE_FB_STRIDE] |= pat & m1;
     }
+#endif
     for (w = w0 + 1; w < w1; w++) {
         col[w] = pat;
-#if VBE_XSHIFT
+#if VBE_XSHIFT && !VBE_DEFERRED_EXPAND
         col[w + VBE_FB_STRIDE] = pat;
-#endif
         if (world_shift == 2) {
             col[w + 2 * VBE_FB_STRIDE] = pat;
             col[w + 3 * VBE_FB_STRIDE] = pat;
         }
+#endif
     }
 }
 
@@ -1145,36 +1267,45 @@ static void fill_column(column_spans *sp, uint32_t *col, int32_t a, int32_t b, u
 }
 
 /* Reuse the projected column bounds for rasterization. Pad the vertical
- * bounds by a row on each side to cover fixed-point edge rounding. */
+ * bounds by a row on each side to cover fixed-point edge rounding, and tighten
+ * [first, last) to the actual open columns so occluded leading/trailing spans
+ * are never edge-walked. */
 static int polygon_visible(int n, const int32_t *sx, const int32_t *sy,
                            int32_t *first, int32_t *last, int *left)
 {
-    int i, c, c0, c1, r0, r1;
+    int i, c, c0, c1, r0, r1, vis0;
     int xmin = sx[0], xmax = sx[0], ymin = sy[0], ymax = sy[0];
 
     for (i = 1; i < n; ++i) {
-        if (sx[i] < xmin) {
-            xmin = sx[i];
+        int x = sx[i], y = sy[i];
+        if (x < xmin) {
+            xmin = x;
             *left = i;
+        } else if (x > xmax) {
+            xmax = x;
         }
-        if (sx[i] > xmax) xmax = sx[i];
-        if (sy[i] < ymin) ymin = sy[i];
-        if (sy[i] > ymax) ymax = sy[i];
+        if (y < ymin) ymin = y;
+        else if (y > ymax) ymax = y;
     }
     c0 = (xmin + 7) >> 4;
     c1 = (xmax + 7) >> 4;
-    r0 = (ymin >> 4) - 1;
-    r1 = (ymax >> 4) + 1;
     if (c0 < 0) c0 = 0;
     if (c1 > world_cols) c1 = world_cols;
-    *first = c0;
-    *last = c1;
+    if (c0 >= c1) return 0;
+    if (ymax <= 0 || ymin >= VBE_H * 16) return 0;
+    if (((ymin + 7) >> 4) >= ((ymax + 7) >> 4)) return 0;
+    r0 = (ymin >> 4) - 1;
+    r1 = (ymax >> 4) + 1;
     for (c = c0; c < c1; ++c) {
         const column_spans *sp = &spans[c];
         int k, count = sp->n;
 
         for (k = 0; k < count; ++k) {
-            if (range_overlaps(sp->rows[k], r0, r1)) return 1;
+            if (range_overlaps(sp->rows[k], r0, r1)) {
+                *first = c;
+                *last = c1;
+                return 1;
+            }
         }
     }
     return 0;
@@ -1273,7 +1404,7 @@ static int edge_chain(int n, const int32_t *sx, const int32_t *sy, int left,
         if (b > a) {
             if (a != start)
                 return 0;
-            slope = ((sy[j] - sy[i]) * 65536) / (sx[j] - sx[i]);
+            slope = edge_slope(sy[j] - sy[i], sx[j] - sx[i]);
             runs[count].end = b;
             runs[count].slope = slope;
             runs[count].y = sy[i] * 4096 + mul_shift(slope, a * 16 + 8 - sx[i], 4) + 0x7fff;
@@ -1295,6 +1426,8 @@ static int clamp_row(int y)
     return y;
 }
 
+static inline void paint_column_ordered(column_spans *sp, uint32_t *col, int a, int b, uint32_t pattern);
+
 static int fill_edge_spans(column_spans *cols, int n, const int32_t *sx, const int32_t *sy, int left,
                            int first, int last, const uint32_t *pattern, unsigned style)
 {
@@ -1315,17 +1448,29 @@ static int fill_edge_spans(column_spans *cols, int n, const int32_t *sx, const i
         int sa = a->slope, sb = b->slope;
         int clip = a->clip || b->clip;
 
-        for (; c < end; ++c, ++sp, col += stride, ya += sa, yb += sb) {
-            int lo, hi;
-            if (!sp->n || (style && ((unsigned)c & 3u) >= style))
-                continue;
-            lo = ya >> 16;
-            hi = yb >> 16;
-            if (clip) {
-                lo = clamp_row(lo);
-                hi = clamp_row(hi);
+        if (!clip && !style) {
+            if ((ya < yb) || (ya == yb && sa <= sb)) {
+                for (; c < end; ++c, ++sp, col += stride, ya += sa, yb += sb) {
+                    if (sp->n) paint_column_ordered(sp, col, ya >> 16, yb >> 16, pattern[c & 1]);
+                }
+            } else {
+                for (; c < end; ++c, ++sp, col += stride, ya += sa, yb += sb) {
+                    if (sp->n) paint_column_ordered(sp, col, yb >> 16, ya >> 16, pattern[c & 1]);
+                }
             }
-            paint_column(sp, col, lo, hi, pattern[c & 1], 0, 0);
+        } else {
+            for (; c < end; ++c, ++sp, col += stride, ya += sa, yb += sb) {
+                int lo, hi;
+                if (!sp->n || (style && ((unsigned)c & 3u) >= style))
+                    continue;
+                lo = ya >> 16;
+                hi = yb >> 16;
+                if (clip) {
+                    lo = clamp_row(lo);
+                    hi = clamp_row(hi);
+                }
+                paint_column(sp, col, lo, hi, pattern[c & 1], 0, 0);
+            }
         }
         if (c == a->end) a++;
         else a->y = ya;
@@ -1351,12 +1496,200 @@ static inline void paint_edge_arrays(int first, int last, const uint32_t *patter
     }
 }
 
+static inline void paint_column_ordered(column_spans *sp, uint32_t *col, int a, int b, uint32_t pattern)
+{
+    int count = sp->n;
+
+    VBE_COUNT(columns_walked);
+    if (a >= b)
+        return;
+    if (count == 1) {
+        uint16_t range = sp->rows[0];
+        int l = range & 255, h = range >> 8;
+
+        if (b <= l || a >= h)
+            return;
+        if (a <= l) {
+            int e = b < h ? b : h;
+
+            write_span(col, l, e, pattern, 0);
+            if (e == h) {
+                sp->n = 0;
+                open_columns--;
+            } else {
+                sp->rows[0] = row_range(e, h);
+            }
+            return;
+        }
+        if (b >= h) {
+            write_span(col, a, h, pattern, 0);
+            sp->rows[0] = row_range(l, a);
+            return;
+        }
+#if VBE_SPANS > 1
+        write_span(col, a, b, pattern, 0);
+        sp->rows[1] = row_range(b, h);
+        sp->rows[0] = row_range(l, a);
+        sp->n = 2;
+        return;
+#endif
+    }
+    {
+        int n = count;
+        int i;
+
+        for (i = 0; i < n; i++) {
+            uint16_t range = sp->rows[i];
+            int l = range & 255;
+            int h = range >> 8;
+            int s, e;
+
+            if (b <= l || a >= h) continue;
+            s = a > l ? a : l;
+            e = b < h ? b : h;
+            write_span(col, s, e, pattern, 0);
+            if (s == l && e == h) {
+                n--;
+                sp->rows[i] = sp->rows[n];
+                i--;
+            } else if (s == l) {
+                sp->rows[i] = row_range(e, h);
+            } else if (e == h) {
+                sp->rows[i] = row_range(l, s);
+            } else if (n < VBE_SPANS) {
+                sp->rows[n] = row_range(e, h);
+                n++;
+                sp->rows[i] = row_range(l, s);
+            } else if (s - l >= h - e) {
+                sp->rows[i] = row_range(l, s);
+            } else {
+                sp->rows[i] = row_range(e, h);
+            }
+        }
+        sp->n = (uint16_t)n;
+        if (n == 0) open_columns--;
+    }
+}
+
+static void raster_tri_half(column_spans *sp, uint32_t *col, int32_t c, int32_t end,
+                            int32_t stride, int32_t top, int32_t st, int32_t bot, int32_t sb,
+                            int clip, const uint32_t *pattern)
+{
+    for (; c < end; ++c, ++sp, col += stride, top += st, bot += sb) {
+        int lo, hi;
+        if (!sp->n) continue;
+        lo = top >> 16;
+        hi = bot >> 16;
+        if (clip) {
+            if (lo < 0) lo = 0; else if (lo > VBE_H) lo = VBE_H;
+            if (hi < 0) hi = 0; else if (hi > VBE_H) hi = VBE_H;
+        }
+        paint_column_ordered(sp, col, lo, hi, pattern[c & 1]);
+    }
+}
+
+/* Specialized fast rasterizer for opaque triangles (95%+ of map faces):
+ * avoids edge_chain(), 512-byte stack frames, and per-column lo/hi swaps,
+ * while staying compact enough for the V810's 1 KB instruction cache. */
+static __attribute__((noinline)) void fill_tri_fast(column_spans *cols, int32_t x0, int32_t y0,
+                          int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                          const uint32_t *pattern)
+{
+    int32_t c0, c1, c2, start, end, ymin, ymax, r0, r1, c;
+    int32_t s02, y_long, stride;
+    uint32_t *col;
+    column_spans *sp;
+    int clip;
+
+    if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (x1 > x2) { int32_t t = x1; x1 = x2; x2 = t; t = y1; y1 = y2; y2 = t; }
+    if (x0 > x1) { int32_t t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+
+    c0 = (x0 + 7) >> 4;
+    c2 = (x2 + 7) >> 4;
+    start = c0 < 0 ? 0 : c0;
+    end = c2 > world_cols ? world_cols : c2;
+    if (start >= end) return;
+
+    ymin = y0; ymax = y0;
+    if (y1 < ymin) ymin = y1; else if (y1 > ymax) ymax = y1;
+    if (y2 < ymin) ymin = y2; else if (y2 > ymax) ymax = y2;
+    if (ymax <= 0 || ymin >= VBE_H * 16) return;
+    if (((ymin + 7) >> 4) >= ((ymax + 7) >> 4)) return;
+
+    r0 = (ymin >> 4) - 1;
+    r1 = (ymax >> 4) + 1;
+    if (end - start == 1) {
+        if (!cols[start].n) return;
+    } else {
+        for (c = start; c < end; ++c) {
+            const column_spans *csp = &cols[c];
+            int k, cnt = csp->n;
+            for (k = 0; k < cnt; ++k) {
+                if (range_overlaps(csp->rows[k], r0, r1)) goto tri_vis;
+            }
+        }
+        return;
+    tri_vis:
+        start = c;
+    }
+
+    VBE_COUNT(polys_filled);
+    c1 = (x1 + 7) >> 4;
+    if (c1 < start) c1 = start;
+    else if (c1 > end) c1 = end;
+
+    s02 = edge_slope(y2 - y0, x2 - x0);
+    y_long = (y0 << 12) + mul_shift(s02, start * 16 + 8 - x0, 4) + 0x7FFF;
+    clip = ((unsigned)y0 > VBE_H * 16u || (unsigned)y1 > VBE_H * 16u || (unsigned)y2 > VBE_H * 16u);
+    stride = VBE_FB_STRIDE << world_shift;
+    c = start;
+    col = fb + c * stride;
+    sp = &cols[c];
+
+    if (c < c1) {
+        int32_t s01 = edge_slope(y1 - y0, x1 - x0);
+        int32_t y_short = (y0 << 12) + mul_shift(s01, c * 16 + 8 - x0, 4) + 0x7FFF;
+        int long_is_top = (y_long < y_short) || (y_long == y_short && s02 < s01);
+
+        if (long_is_top)
+            raster_tri_half(sp, col, c, c1, stride, y_long, s02, y_short, s01, clip, pattern);
+        else
+            raster_tri_half(sp, col, c, c1, stride, y_short, s01, y_long, s02, clip, pattern);
+        {
+            int32_t nstep = c1 - c;
+            y_long += s02 * nstep;
+            sp += nstep;
+            col += nstep * stride;
+            c = c1;
+        }
+    }
+    if (c < end) {
+        int32_t s12 = edge_slope(y2 - y1, x2 - x1);
+        int32_t y_short = (y1 << 12) + mul_shift(s12, c * 16 + 8 - x1, 4) + 0x7FFF;
+
+        if ((y_long < y_short) || (y_long == y_short && s02 < s12))
+            raster_tri_half(sp, col, c, end, stride, y_long, s02, y_short, s12, clip, pattern);
+        else
+            raster_tri_half(sp, col, c, end, stride, y_short, s12, y_long, s02, clip, pattern);
+    }
+}
+
 static void fill_polygon(int n, const int32_t *sx, const int32_t *sy, uint32_t shade, unsigned style)
 {
     const uint32_t *pattern = patterns[shade];
     int32_t xmin, xmax;
     int i, left = 0;
 
+#if !defined(VBE_SURFACE_TEXTURES) && !defined(VBE_WALL_TEXTURES)
+#ifdef VBE_SURFACE_STYLES
+    style &= 3u;
+#endif
+    if (n == 3 && !style) {
+        fill_tri_fast(spans, sx[0], sy[0], sx[1], sy[1], sx[2], sy[2], pattern);
+        return;
+    }
+#endif
     if (!polygon_visible(n, sx, sy, &xmin, &xmax, &left)) return;
 #ifdef VBE_EDGE_SPANS
 #if defined(VBE_SURFACE_TEXTURES) || defined(VBE_WALL_TEXTURES)
@@ -1485,19 +1818,49 @@ static inline void draw_poly(const vbe_poly *p, int share_distant)
     if (n == 3 && !share_distant) {
         const vcache_entry *a = fetch_vertex(ids[0]);
         unsigned ca = a->code[eye];
-        sx[0] = a->sx[eye];
-        sy[0] = a->sy;
+        int32_t sx0 = a->sx[eye], sy0 = a->sy;
         const vcache_entry *b = fetch_vertex(ids[1]);
         unsigned cb = b->code[eye];
-        sx[1] = b->sx[eye];
-        sy[1] = b->sy;
+        int32_t sx1 = b->sx[eye], sy1 = b->sy;
         const vcache_entry *c = fetch_vertex(ids[2]);
         unsigned cc = c->code[eye];
         if (ca & cb & cc)
             return;
-        sx[2] = c->sx[eye];
-        sy[2] = c->sy;
-        any = ca | cb | cc;
+        any = (ca | cb | cc) & OC_CLIP;
+        if (!any) {
+#if !defined(VBE_SURFACE_TEXTURES) && !defined(VBE_WALL_TEXTURES)
+            unsigned style = p->style;
+#ifdef VBE_SURFACE_STYLES
+            style &= 3u;
+#endif
+            if (!style) {
+                fill_tri_fast(spans, sx0, sy0, sx1, sy1, c->sx[eye], c->sy, patterns[p->shade]);
+                return;
+            }
+#endif
+            sx[0] = sx0; sy[0] = sy0;
+            sx[1] = sx1; sy[1] = sy1;
+            sx[2] = c->sx[eye]; sy[2] = c->sy;
+            fill_polygon(3, sx, sy, p->shade, p->style);
+            return;
+        }
+        all = 0;
+    } else if (n == 4 && !share_distant) {
+        const vcache_entry *a = fetch_vertex(ids[0]);
+        unsigned ca = a->code[eye];
+        sx[0] = a->sx[eye]; sy[0] = a->sy;
+        const vcache_entry *b = fetch_vertex(ids[1]);
+        unsigned cb = b->code[eye];
+        sx[1] = b->sx[eye]; sy[1] = b->sy;
+        const vcache_entry *c = fetch_vertex(ids[2]);
+        unsigned cc = c->code[eye];
+        sx[2] = c->sx[eye]; sy[2] = c->sy;
+        const vcache_entry *d = fetch_vertex(ids[3]);
+        unsigned cd = d->code[eye];
+        if (ca & cb & cc & cd)
+            return;
+        sx[3] = d->sx[eye]; sy[3] = d->sy;
+        any = ca | cb | cc | cd;
         all = 0;
     } else {
         for (i = 0; i < n; i++) {
@@ -1564,6 +1927,9 @@ static inline void draw_poly(const vbe_poly *p, int share_distant)
 /* A child inherits planes its parent's subtree is wholly inside. */
 static int frustum_planes(const vbe_node *node, unsigned pending)
 {
+    const fx min0 = vbe_bound(lvl, node->min[0]), max0 = vbe_bound(lvl, node->max[0]);
+    const fx min1 = vbe_bound(lvl, node->min[1]), max1 = vbe_bound(lvl, node->max[1]);
+    const fx min2 = vbe_bound(lvl, node->min[2]), max2 = vbe_bound(lvl, node->max[2]);
     unsigned bit;
     int i;
 
@@ -1572,28 +1938,30 @@ static int frustum_planes(const vbe_node *node, unsigned pending)
         const fx *n = plane_n[i];
         const uint8_t *corner = far_corner[i];
         if (level_camera && i < 3) {
-            fx px = vbe_bound(lvl, corner[0] ? node->max[0] : node->min[0]);
-            fx pz = vbe_bound(lvl, corner[2] ? node->max[2] : node->min[2]);
+            fx px = corner[0] ? max0 : min0;
+            fx pz = corner[2] ? max2 : min2;
 
             if (FX_MUL(n[0], px) + FX_MUL(n[2], pz) < plane_d[i]) return -1;
-            px = vbe_bound(lvl, corner[0] ? node->min[0] : node->max[0]);
-            pz = vbe_bound(lvl, corner[2] ? node->min[2] : node->max[2]);
+            px = corner[0] ? min0 : max0;
+            pz = corner[2] ? min2 : max2;
             if (FX_MUL(n[0], px) + FX_MUL(n[2], pz) >= plane_d[i])
                 pending &= ~bit;
             continue;
         }
-        fx px = vbe_bound(lvl, corner[0] ? node->max[0] : node->min[0]);
-        fx py = vbe_bound(lvl, corner[1] ? node->max[1] : node->min[1]);
-        fx pz = vbe_bound(lvl, corner[2] ? node->max[2] : node->min[2]);
+        {
+            fx px = corner[0] ? max0 : min0;
+            fx py = corner[1] ? max1 : min1;
+            fx pz = corner[2] ? max2 : min2;
 
-        if (FX_MUL(n[0], px) + FX_MUL(n[1], py) + FX_MUL(n[2], pz) < plane_d[i]) {
-            return -1;
+            if (FX_MUL(n[0], px) + FX_MUL(n[1], py) + FX_MUL(n[2], pz) < plane_d[i]) {
+                return -1;
+            }
+            px = corner[0] ? min0 : max0;
+            py = corner[1] ? min1 : max1;
+            pz = corner[2] ? min2 : max2;
+            if (FX_MUL(n[0], px) + FX_MUL(n[1], py) + FX_MUL(n[2], pz) >= plane_d[i])
+                pending &= ~bit;
         }
-        px = vbe_bound(lvl, corner[0] ? node->min[0] : node->max[0]);
-        py = vbe_bound(lvl, corner[1] ? node->min[1] : node->max[1]);
-        pz = vbe_bound(lvl, corner[2] ? node->min[2] : node->max[2]);
-        if (FX_MUL(n[0], px) + FX_MUL(n[1], py) + FX_MUL(n[2], pz) >= plane_d[i])
-            pending &= ~bit;
     }
     return (int)pending;
 }
@@ -1663,12 +2031,20 @@ static __attribute__((noinline)) int occluded(const vbe_node *node)
     xmax = (xmax << zoom_shift) + eye_dx;
     ymin <<= zoom_shift;
     ymax <<= zoom_shift;
-    rnear = recip_focal(near);
-    rfar = recip_focal(far);
+    rnear = recip_occl_hi(near);
+    rfar = (xmin >= 0 || xmax <= 0 || ymax <= 0 || ymin >= 0) ? recip_occl_lo(far) : rnear;
     x0 = CX4 + MUL_HI(xmin, xmin < 0 ? rnear : rfar);
     x1 = CX4 + MUL_HI(xmax, xmax > 0 ? rnear : rfar);
+    if (x1 < 0 || x0 >= VBE_W * 16) return 1;
+    if ((((x0 >> world_shift) + 7) >> 4) >= (((x1 >> world_shift) + 7) >> 4)) return 1;
     y0 = CY4 - MUL_HI(ymax, ymax > 0 ? rnear : rfar);
     y1 = CY4 - MUL_HI(ymin, ymin < 0 ? rnear : rfar);
+    if (y1 <= 0 || y0 >= VBE_H * 16) return 1;
+    if (((y0 + 7) >> 4) >= ((y1 + 7) >> 4)) return 1;
+    /* Lossless sub-pixel guard: only cull distant non-zoomed subtrees whose
+     * entire projected bounding box is <= 1 logical column wide AND <= 2 rows tall. */
+    if (!zoom_shift && lvl != background && near > 40 * FX_ONE &&
+        (x1 - x0) <= (16 << world_shift) && (y1 - y0) <= 24) return 1;
     c0 = (x0 >> (4 + world_shift)) - 1;
     c1 = (x1 >> (4 + world_shift)) + 1;
     r0 = (y0 >> 4) - 1;
@@ -1700,13 +2076,13 @@ void vbe_set_render_checkpoint(void (*checkpoint)(void))
 
 static inline void inspect_render_progress(void)
 {
-    if (render_checkpoint && (++render_work & 63u) == 0) render_checkpoint();
+    if (render_checkpoint && (++render_work & 127u) == 0) render_checkpoint();
 }
 #else
 #define inspect_render_progress() ((void)0)
 #endif
 
-static void draw_list(uint32_t first, uint32_t count)
+static __attribute__((noinline)) void draw_list(uint32_t first, uint32_t count)
 {
     uint32_t i;
 
@@ -1753,13 +2129,13 @@ static void sprite_run(int32_t c, int32_t ya, int32_t yb, const uint8_t *src,
             uint32_t v = (uint32_t)remap[pixel] << ((y & 15) * 2);
 
             col[y >> 4] |= v;
-#if VBE_XSHIFT
+#if VBE_XSHIFT && !VBE_DEFERRED_EXPAND
             col[(y >> 4) + VBE_FB_STRIDE] |= v;
-#endif
             if (world_shift == 2) {
                 col[(y >> 4) + 2 * VBE_FB_STRIDE] |= v;
                 col[(y >> 4) + 3 * VBE_FB_STRIDE] |= v;
             }
+#endif
             at += step;
         }
         if (s0 == l && e0 == h) {
@@ -1859,13 +2235,13 @@ static void sprite_run_fx(int32_t c, int32_t ya, int32_t yb, int32_t run_top, in
             }
             v = (uint32_t)shade << ((y & 15) * 2);
             col[y >> 4] |= v;
-#if VBE_XSHIFT
+#if VBE_XSHIFT && !VBE_DEFERRED_EXPAND
             col[(y >> 4) + VBE_FB_STRIDE] |= v;
-#endif
             if (world_shift == 2) {
                 col[(y >> 4) + 2 * VBE_FB_STRIDE] |= v;
                 col[(y >> 4) + 3 * VBE_FB_STRIDE] |= v;
             }
+#endif
             at += step;
         }
         if (s0 == l && e0 == h) {
@@ -2060,52 +2436,85 @@ static inline fx node_plane_side(const vbe_node *n, fx x, fx y, fx z)
 
 static void walk(int32_t index, int planes, int near_branch)
 {
-#ifndef VBE_NO_STATS
-    uint32_t parent_depth = depth;
-#endif
-    while (index >= 0 && open_columns > 0) {
-        const vbe_node *n = &lvl->nodes[index];
-        unsigned marks = bb_active ? billboard_marks(index) : 0u;
-        int32_t near_child, far_child, back;
-        uint32_t first, count;
-        fx side;
+    /* Pack (node_index << 7) | (planes & 31) | (back << 5) | (has_bb << 6).
+     * Explicit stack eliminates recursive V810 register save/restore overhead. */
+    uint32_t pending[128];
+    unsigned sp = 0;
+    int has_bb = bb_active;
 
-        VBE_COUNT(nodes_visited);
-        inspect_render_progress();
-        if (!(marks & 4u)) {
-            if (planes && (planes = frustum_planes(n, (unsigned)planes)) < 0) {
-                VBE_COUNT(nodes_frustum_culled);
-                break;
+    for (;;) {
+        while (index >= 0 && open_columns > 0) {
+            const vbe_node *n = &lvl->nodes[index];
+            unsigned marks = has_bb ? billboard_marks(index) : 0u;
+            int32_t near_child, far_child, back;
+            uint32_t first, count;
+            fx side;
+
+            VBE_COUNT(nodes_visited);
+            ++walk_work;
+            inspect_render_progress();
+            if (!(marks & 4u)) {
+                has_bb = 0;
+                if (planes && (planes = frustum_planes(n, (unsigned)planes)) < 0) {
+                    VBE_COUNT(nodes_frustum_culled);
+                    break;
+                }
+                if (!near_branch && n->subtree_polys >= 6u && occluded(n)) {
+                    VBE_COUNT(nodes_occlusion_culled);
+                    break;
+                }
             }
-            /* Near branches usually reach open pixels. Keep the cheaper
-             * frustum test there and reserve projection for the far side. */
-            if (!near_branch && n->subtree_polys >= VBE_OCC_MIN && occluded(n)) {
-                VBE_COUNT(nodes_occlusion_culled);
-                break;
+            side = node_plane_side(n, eye_x, eye_y, eye_z);
+            back = side < 0;
+            near_child = back ? n->back : n->front;
+            if (near_child >= 0) {
+                if (sp < 128u) {
+                    pending[sp++] = ((uint32_t)index << 7) | ((unsigned)planes & 31u) |
+                                    ((unsigned)back << 5) | ((unsigned)has_bb << 6);
+                    index = near_child;
+                    near_branch = 1;
+                    continue;
+                }
+                walk(near_child, planes, 1);
+            } else if (marks & (1u << back)) {
+                draw_slot(index * 2 + back);
             }
+            far_child = back ? n->front : n->back;
+            first = n->poly_first + (back ? n->front_count : 0);
+            count = back ? n->back_count : n->front_count;
+            if (count) {
+                walk_work += count;
+                draw_list(first, count);
+            }
+            if (far_child < 0 && (marks & (1u << (back ^ 1))))
+                draw_slot(index * 2 + (back ^ 1));
+            index = far_child;
+            near_branch = 0;
         }
-#ifndef VBE_NO_STATS
-        if (++depth > st->max_depth) st->max_depth = depth;
-#endif
-        side = node_plane_side(n, eye_x, eye_y, eye_z);
-        back = side < 0;
-        near_child = back ? n->back : n->front;
-        far_child = back ? n->front : n->back;
-        first = n->poly_first + (back ? n->front_count : 0);
-        count = back ? n->back_count : n->front_count;
+        if (sp == 0 || open_columns <= 0) return;
+        {
+            uint32_t frame = pending[--sp];
+            int32_t p_idx = (int32_t)(frame >> 7);
+            const vbe_node *n = &lvl->nodes[p_idx];
+            int back = (int)((frame >> 5) & 1u);
+            unsigned marks;
+            uint32_t first = n->poly_first + (back ? n->front_count : 0);
+            uint32_t count = back ? n->back_count : n->front_count;
+            int32_t far_child = back ? n->front : n->back;
 
-        if (near_child >= 0) walk(near_child, planes, 1);
-        else if (marks & (1u << back)) draw_slot(index * 2 + back);
-        if (count) draw_list(first, count);
-        if (far_child < 0 && (marks & (1u << (back ^ 1))))
-            draw_slot(index * 2 + (back ^ 1));
-        /* The far child is last in draw order and needs no new stack frame. */
-        index = far_child;
-        near_branch = 0;
+            planes = (int)(frame & 31u);
+            has_bb = (int)((frame >> 6) & 1u);
+            marks = has_bb ? billboard_marks(p_idx) : 0u;
+            if (count) {
+                walk_work += count;
+                draw_list(first, count);
+            }
+            if (far_child < 0 && (marks & (1u << (back ^ 1))))
+                draw_slot(p_idx * 2 + (back ^ 1));
+            index = far_child;
+            near_branch = 0;
+        }
     }
-#ifndef VBE_NO_STATS
-    depth = parent_depth;
-#endif
 }
 
 /* Test the same projected sprite bounds used by the draw path, with room
@@ -2148,11 +2557,15 @@ static int project_billboard(const vbe_billboard *b, billboard_projection *p, fx
 
 /* Finds each billboard's slot and forces the path to it open, so a node whose
  * polygons are off screen can't hide a sprite standing in its empty space. */
+static uint16_t bb_touched[128];
+static uint16_t bb_touched_count;
+
 static void place_billboards(fx stereo)
 {
     int i;
 
     bb_active = 0;
+    bb_touched_count = 0;
     for (i = 0; i < bb_count; i++) {
         const vbe_billboard *b = &bb_list[i];
         int32_t index = lvl->root;
@@ -2166,7 +2579,12 @@ static void place_billboards(fx stereo)
             int32_t which = side >= 0 ? 0 : 1;
             int32_t child = which ? n->back : n->front;
 
-            unsigned marks = billboard_marks(index) | 4u;
+            unsigned old_marks = billboard_marks(index);
+            unsigned marks = old_marks | 4u;
+            if (!old_marks) {
+                if (bb_touched_count < 128u) bb_touched[bb_touched_count++] = (uint16_t)index;
+                else bb_touched_count = 129u;
+            }
             if (child < 0) {
                 marks |= 1u << which;
                 bb_slot[i] = index * 2 + which;
@@ -2182,6 +2600,13 @@ static void clear_billboard_marks(void)
     int i;
 
     if (!bb_active) return;
+    if (bb_touched_count <= 128u) {
+        for (i = 0; i < (int)bb_touched_count; ++i)
+            set_billboard_marks(bb_touched[i], 0);
+        bb_touched_count = 0;
+        bb_active = 0;
+        return;
+    }
     for (i = 0; i < bb_count; i++) {
         const vbe_billboard *b = &bb_list[i];
         int32_t index = lvl->root;
@@ -2195,6 +2620,7 @@ static void clear_billboard_marks(void)
             index = side >= 0 ? n->front : n->back;
         }
     }
+    bb_touched_count = 0;
     bb_active = 0;
 }
 
@@ -2293,6 +2719,7 @@ static void render_eye(uint32_t *target, fx dx, int index)
         spans[i].rows[0] = row_range(0, VBE_H);
     }
     open_columns = world_cols;
+    walk_work = 0;
     set_view_planes();
     /* At shallow pitch, polygon outcodes and coverage retain vertical
      * rejection while skipping the less useful vertical subtree tests. */
@@ -2304,32 +2731,39 @@ static void render_eye(uint32_t *target, fx dx, int index)
 static int polygon_visible_stereo(int n, const int32_t *sx, const int32_t *sy,
                                   int32_t *first, int32_t *last, int *left)
 {
-    int i, c, c0, c1, r0, r1;
+    int i, c, c0, c1, r0, r1, vis0;
     int xmin = sx[0], xmax = sx[0], ymin = sy[0], ymax = sy[0];
 
     for (i = 1; i < n; ++i) {
-        if (sx[i] < xmin) {
-            xmin = sx[i];
+        int x = sx[i], y = sy[i];
+        if (x < xmin) {
+            xmin = x;
             *left = i;
+        } else if (x > xmax) {
+            xmax = x;
         }
-        if (sx[i] > xmax) xmax = sx[i];
-        if (sy[i] < ymin) ymin = sy[i];
-        if (sy[i] > ymax) ymax = sy[i];
+        if (y < ymin) ymin = y;
+        else if (y > ymax) ymax = y;
     }
     c0 = (xmin + 7) >> 4;
     c1 = (xmax + 7) >> 4;
-    r0 = (ymin >> 4) - 1;
-    r1 = (ymax >> 4) + 1;
     if (c0 < 0) c0 = 0;
     if (c1 > world_cols) c1 = world_cols;
-    *first = c0;
-    *last = c1;
+    if (c0 >= c1) return 0;
+    if (ymax <= 0 || ymin >= VBE_H * 16) return 0;
+    if (((ymin + 7) >> 4) >= ((ymax + 7) >> 4)) return 0;
+    r0 = (ymin >> 4) - 1;
+    r1 = (ymax >> 4) + 1;
     for (c = c0; c < c1; ++c) {
         const column_spans *sp = &stereo_columns[c];
         int k, count = sp->n;
 
         for (k = 0; k < count; ++k) {
-            if (range_overlaps(sp->rows[k], r0, r1)) return 1;
+            if (range_overlaps(sp->rows[k], r0, r1)) {
+                *first = c;
+                *last = c1;
+                return 1;
+            }
         }
     }
     return 0;
@@ -2356,6 +2790,13 @@ static void fill_polygon_stereo(int n, const int32_t *sx, const int32_t *sy, uin
     int32_t xmin, xmax;
     int i, left = 0;
 
+#ifdef VBE_SURFACE_STYLES
+    style &= 3u;
+#endif
+    if (n == 3 && !style) {
+        fill_tri_fast(stereo_columns, sx[0], sy[0], sx[1], sy[1], sx[2], sy[2], pattern);
+        return;
+    }
     if (!polygon_visible_stereo(n, sx, sy, &xmin, &xmax, &left)) return;
 #ifdef VBE_SURFACE_STYLES
     style &= 3u;
@@ -2626,7 +3067,11 @@ static inline void select_stereo_eye(stereo_eye_state *e, int planes)
     open_columns = e->open;
     if (planes) {
         eye_x = e->x; eye_y = e->y; eye_z = e->z;
-        memcpy(plane_d, e->distances, sizeof(plane_d));
+        plane_d[0] = e->distances[0];
+        plane_d[1] = e->distances[1];
+        plane_d[2] = e->distances[2];
+        plane_d[3] = e->distances[3];
+        plane_d[4] = e->distances[4];
     }
 }
 
@@ -2642,14 +3087,14 @@ static void stereo_slot(int32_t slot, stereo_eye_state eyes[2])
 
 static void stereo_list(uint32_t first, uint32_t count, stereo_eye_state eyes[2])
 {
-    for (uint32_t i = 0; i < count; ++i) {
-        for (int eye = 0; eye < 2; ++eye) {
-            if (eyes[eye].open <= 0) continue;
-            select_stereo_eye(&eyes[eye], 0);
+    for (int eye = 0; eye < 2; ++eye) {
+        if (eyes[eye].open <= 0) continue;
+        select_stereo_eye(&eyes[eye], 0);
+        for (uint32_t i = 0; i < count && open_columns > 0; ++i) {
             draw_poly_stereo(&lvl->polys[first + i]);
-            eyes[eye].open = open_columns;
+            inspect_render_progress();
         }
-        inspect_render_progress();
+        eyes[eye].open = open_columns;
     }
 }
 
@@ -2658,17 +3103,20 @@ static void stereo_list(uint32_t first, uint32_t count, stereo_eye_state eyes[2]
 static void frustum_planes_pair(const vbe_node *node, int pending[2],
                                 const stereo_eye_state eyes[2])
 {
+    const fx min0 = vbe_bound(lvl, node->min[0]), max0 = vbe_bound(lvl, node->max[0]);
+    const fx min1 = vbe_bound(lvl, node->min[1]), max1 = vbe_bound(lvl, node->max[1]);
+    const fx min2 = vbe_bound(lvl, node->min[2]), max2 = vbe_bound(lvl, node->max[2]);
     unsigned mask = (unsigned)(pending[0] | pending[1]);
 
     for (unsigned i = 0, bit = 1; mask >= bit; ++i, bit <<= 1) {
         if (!(mask & bit)) continue;
         const fx *n = plane_n[i];
         const uint8_t *corner = far_corner[i];
-        fx px = vbe_bound(lvl, corner[0] ? node->max[0] : node->min[0]);
-        fx pz = vbe_bound(lvl, corner[2] ? node->max[2] : node->min[2]);
+        fx px = corner[0] ? max0 : min0;
+        fx pz = corner[2] ? max2 : min2;
         fx maximum = FX_MUL(n[0], px) + FX_MUL(n[2], pz);
         if (!(level_camera && i < 3)) {
-            fx py = vbe_bound(lvl, corner[1] ? node->max[1] : node->min[1]);
+            fx py = corner[1] ? max1 : min1;
             maximum += FX_MUL(n[1], py);
         }
         unsigned remaining = 0;
@@ -2678,11 +3126,11 @@ static void frustum_planes_pair(const vbe_node *node, int pending[2],
             else remaining |= 1u << eye;
         }
         if (!remaining) continue;
-        px = vbe_bound(lvl, corner[0] ? node->min[0] : node->max[0]);
-        pz = vbe_bound(lvl, corner[2] ? node->min[2] : node->max[2]);
+        px = corner[0] ? min0 : max0;
+        pz = corner[2] ? min2 : max2;
         fx minimum = FX_MUL(n[0], px) + FX_MUL(n[2], pz);
         if (!(level_camera && i < 3)) {
-            fx py = vbe_bound(lvl, corner[1] ? node->min[1] : node->max[1]);
+            fx py = corner[1] ? min1 : max1;
             minimum += FX_MUL(n[1], py);
         }
         for (int eye = 0; eye < 2; ++eye)
@@ -2745,10 +3193,11 @@ static __attribute__((noinline)) unsigned occluded_pair(const vbe_node *node, co
     xmax <<= zoom_shift;
     ymin <<= zoom_shift;
     ymax <<= zoom_shift;
-    rnear = recip_focal(near);
-    rfar = recip_focal(far);
+    rnear = recip_occl_hi(near);
+    rfar = recip_occl_lo(far);
     y0 = CY4 - MUL_HI(ymax, ymax > 0 ? rnear : rfar);
     y1 = CY4 - MUL_HI(ymin, ymin < 0 ? rnear : rfar);
+    if (y1 <= 0 || y0 >= VBE_H * 16 || (((y0 + 7) >> 4) >= ((y1 + 7) >> 4))) return 3u;
     r0 = (y0 >> 4) - 1;
     r1 = (y1 >> 4) + 1;
     unsigned rejected = 0;
@@ -2756,6 +3205,13 @@ static __attribute__((noinline)) unsigned occluded_pair(const vbe_node *node, co
         fx left = xmin + eyes[eye].dx, right = xmax + eyes[eye].dx;
         x0 = CX4 + MUL_HI(left, left < 0 ? rnear : rfar);
         x1 = CX4 + MUL_HI(right, right > 0 ? rnear : rfar);
+        if (x1 < 0 || x0 >= VBE_W * 16 ||
+            ((((x0 >> world_shift) + 7) >> 4) >= (((x1 >> world_shift) + 7) >> 4)) ||
+            (!zoom_shift && lvl != background && near > 40 * FX_ONE &&
+             (x1 - x0) <= (16 << world_shift) && (y1 - y0) <= 24)) {
+            rejected |= 1u << eye;
+            continue;
+        }
         c0 = (x0 >> (4 + world_shift)) - 1;
         c1 = (x1 >> (4 + world_shift)) + 1;
         if (c0 < 0) c0 = 0;
@@ -2783,7 +3239,10 @@ static int32_t finish_stereo_node(int32_t index, int back, stereo_eye_state eyes
     uint32_t count = back ? n->back_count : n->front_count;
     int32_t far_child = back ? n->front : n->back;
 
-    if (count) stereo_list(first, count, eyes);
+    if (count) {
+        walk_work += count;
+        stereo_list(first, count, eyes);
+    }
     if (far_child < 0 && (marks & (1u << (back ^ 1))))
         stereo_slot(index * 2 + (back ^ 1), eyes);
     return far_child;
@@ -2806,6 +3265,7 @@ static void walk_stereo(int32_t index, int left_planes, int right_planes,
             unsigned active = 0, marks = bb_active ? billboard_marks(index) : 0u;
 
             inspect_render_progress();
+            ++walk_work;
             if (eyes[0].open <= 0 && eyes[1].open <= 0) return;
             if (eyes[0].open <= 0 || eyes[1].open <= 0) {
                 for (int eye = 0; eye < 2; ++eye) {
@@ -2825,7 +3285,7 @@ static void walk_stereo(int32_t index, int left_planes, int right_planes,
                 }
                 active |= 1u << eye;
             }
-            if (active == 3u && !(marks & 4u) && !near_branch && n->subtree_polys >= VBE_OCC_MIN) {
+            if (active == 3u && !(marks & 4u) && !near_branch && n->subtree_polys >= 6u) {
                 unsigned rejected = occluded_pair(n, eyes);
 #ifndef VBE_NO_STATS
                 if (rejected & 1u) VBE_COUNT(nodes_occlusion_culled);
@@ -2913,6 +3373,7 @@ static void render_stereo_shared(uint32_t *left, uint32_t *right)
         memcpy(e->distances, plane_d, sizeof(plane_d));
     }
     int planes = (fwd_v[1] >= -FX_ONE / 6 && fwd_v[1] <= FX_ONE / 6) ? FRUSTUM_HORIZONTAL : FRUSTUM_ALL;
+    walk_work = 0;
     walk_stereo(lvl->root, planes, planes, 0, eyes);
     if (bb_active) clear_billboard_marks();
     for (int eye = 0; eye < 2; ++eye) {
@@ -2922,6 +3383,53 @@ static void render_stereo_shared(uint32_t *left, uint32_t *right)
         }
     }
     stereo_columns = spans;
+}
+#endif
+
+#if VBE_DEFERRED_EXPAND
+static void expand_world_columns(uint32_t *target)
+{
+    uint32_t *col = target;
+    uint32_t *end = target + VBE_W * VBE_FB_STRIDE;
+
+    if (world_shift == 2) {
+        do {
+            uint32_t w0 = col[0], w1 = col[1], w2 = col[2], w3 = col[3];
+            uint32_t w4 = col[4], w5 = col[5], w6 = col[6], w7 = col[7];
+            uint32_t *c1 = col + VBE_FB_STRIDE;
+            uint32_t *c2 = col + 2 * VBE_FB_STRIDE;
+            uint32_t *c3 = col + 3 * VBE_FB_STRIDE;
+
+            c1[0] = w0; c2[0] = w0; c3[0] = w0;
+            c1[1] = w1; c2[1] = w1; c3[1] = w1;
+            c1[2] = w2; c2[2] = w2; c3[2] = w2;
+            c1[3] = w3; c2[3] = w3; c3[3] = w3;
+            c1[4] = w4; c2[4] = w4; c3[4] = w4;
+            c1[5] = w5; c2[5] = w5; c3[5] = w5;
+            c1[6] = w6; c2[6] = w6; c3[6] = w6;
+            c1[7] = w7; c2[7] = w7; c3[7] = w7;
+            {
+                uint32_t w8 = col[8], w9 = col[9], w10 = col[10], w11 = col[11];
+                uint32_t w12 = col[12], w13 = col[13];
+                c1[8] = w8; c2[8] = w8; c3[8] = w8;
+                c1[9] = w9; c2[9] = w9; c3[9] = w9;
+                c1[10] = w10; c2[10] = w10; c3[10] = w10;
+                c1[11] = w11; c2[11] = w11; c3[11] = w11;
+                c1[12] = w12; c2[12] = w12; c3[12] = w12;
+                c1[13] = w13; c2[13] = w13; c3[13] = w13;
+            }
+            col += 4 * VBE_FB_STRIDE;
+        } while (col < end);
+    } else {
+        do {
+            uint32_t *c1 = col + VBE_FB_STRIDE;
+            c1[0] = col[0]; c1[1] = col[1]; c1[2] = col[2]; c1[3] = col[3];
+            c1[4] = col[4]; c1[5] = col[5]; c1[6] = col[6]; c1[7] = col[7];
+            c1[8] = col[8]; c1[9] = col[9]; c1[10] = col[10]; c1[11] = col[11];
+            c1[12] = col[12]; c1[13] = col[13];
+            col += 2 * VBE_FB_STRIDE;
+        } while (col < end);
+    }
 }
 #endif
 
@@ -2943,6 +3451,7 @@ static void render_background(void)
     eye_z = -FX_MUL(eye_dx >> zoom_shift, right_v[2]);
     /* Use a different cache key space for the background's vertex IDs. */
     frame_tag ^= 0x80000000u;
+    walk_work = 0;
     set_view_planes();
     walk(lvl->root, (fwd_v[1] >= -FX_ONE / 6 && fwd_v[1] <= FX_ONE / 6) ?
          FRUSTUM_HORIZONTAL : FRUSTUM_ALL, 0);
@@ -3026,12 +3535,23 @@ void vbe_render(const vbe_level *level, const vbe_camera *camera,
             if (bb_active) clear_billboard_marks();
             if (show_sky && background && open_columns > 0) render_background();
         }
-        if (!stereo_dx) {
-            int column, row;
-            for (column = 0; column < VBE_W; ++column) {
-                int base = column * VBE_FB_STRIDE;
-                for (row = 0; row < VBE_H / 16; ++row) right[base + row] = left[base + row];
-            }
+#if VBE_DEFERRED_EXPAND
+        expand_world_columns(left);
+        if (stereo_dx) expand_world_columns(right);
+#endif
+        if (!stereo_dx && right && right != left) {
+            uint32_t *d = right;
+            const uint32_t *s = left;
+            uint32_t *end = right + VBE_W * VBE_FB_STRIDE;
+
+            do {
+                d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
+                d[4] = s[4]; d[5] = s[5]; d[6] = s[6]; d[7] = s[7];
+                d[8] = s[8]; d[9] = s[9]; d[10] = s[10]; d[11] = s[11];
+                d[12] = s[12]; d[13] = s[13];
+                s += VBE_FB_STRIDE;
+                d += VBE_FB_STRIDE;
+            } while (d < end);
         }
     }
 #ifdef VBE_STEREO_SPANS

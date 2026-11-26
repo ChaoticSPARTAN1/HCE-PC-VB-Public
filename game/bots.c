@@ -733,14 +733,18 @@ void bot_think(int index, actor_cmd *cmd)
             int los_clear = 0;
 
             if (dist <= w->range || (dist < 14 * FX_ONE && dist > 6 * FX_ONE)) {
-                const fx eye[3] = { a->x, a->y + EYE_STAND, a->z };
-                const fx chest[3] = { o->x, o->y + 58982, o->z };
-                int32_t hit;
+                if (!a->cool || ((game.tick + (unsigned)index) & 1u) == 0u) {
+                    const fx eye[3] = { a->x, a->y + EYE_STAND, a->z };
+                    const fx chest[3] = { o->x, o->y + 58982, o->z };
+                    int32_t hit;
 
-                los_clear = !world_ray(eye, chest, &hit);
-                if (!los_clear) {
-                    a->target = -1;
-                    a->los = 0;
+                    los_clear = !world_ray(eye, chest, &hit);
+                    if (!los_clear) {
+                        a->target = -1;
+                        a->los = 0;
+                    }
+                } else {
+                    los_clear = a->los != 0;
                 }
             }
             if (dist < MELEE_REACH && off > -64 && off < 64 && !a->melee &&

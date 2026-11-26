@@ -688,6 +688,11 @@ static void ghost_tick(int index, vehicle *v, const vehicle_def *d, const actor_
         v->vx += dx;
         v->vz += dz;
     }
+    if (!cmd && !v->vx && !v->vy && !v->vz &&
+        v->x == v->home_x && v->z == v->home_z && game.tick > 4) {
+        alien_plasma(v, driver, cmd);
+        return;
+    }
     v->vx = FX_MUL(v->vx, HALO_GHOST_FRICTION);
     v->vz = FX_MUL(v->vz, HALO_GHOST_FRICTION);
     if (!cmd && fx_dist2d(v->vx, v->vz) < FX_ONE / 200) v->vx = v->vz = 0;

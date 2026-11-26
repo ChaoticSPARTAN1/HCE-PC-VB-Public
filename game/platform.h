@@ -72,6 +72,7 @@ int       plat_audio_busy(void);
 #endif
 uint32_t *plat_left(void);           /* back buffer, cleared */
 uint32_t *plat_right(void);
+void      plat_copy_fb(uint32_t *dst, const uint32_t *src);
 void      plat_wait_clear(void);     /* back buffer is ready to draw */
 void      plat_flip(void);           /* show the back buffer */
 #ifdef HALO_PIPELINED_FLIP

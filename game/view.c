@@ -80,6 +80,25 @@ static int view_index(int32_t facing, fx dx, fx dz, int *flip)
 #endif
 
 #ifdef HALO_IMPORT
+/* Cheap 3D camera frustum check before firing expensive collision BSP LOS rays. */
+static int view_point_in_frustum(const vbe_camera *cam, fx x, fx y, fx z, fx pad)
+{
+    fx sy = vbe_sin_q16(cam->yaw), cy = vbe_sin_q16(cam->yaw + 256);
+    fx sp = vbe_sin_q16(cam->pitch), cp = vbe_sin_q16(cam->pitch + 256);
+    fx dx = x - cam->x, dy = y - cam->y, dz = z - cam->z;
+    fx horiz = FX_MUL(dx, sy) + FX_MUL(dz, cy);
+    fx depth = FX_MUL(horiz, cp) + FX_MUL(dy, sp);
+    fx extent, side, up;
+
+    if (depth < FX_NEAR - pad) return 0;
+    extent = (depth > 0 ? (depth >> cam->zoom_shift) : 0) + pad + cam->eye_half;
+    side = FX_MUL(dx, cy) - FX_MUL(dz, sy);
+    if (side < -extent || side > extent) return 0;
+    up = FX_MUL(dy, cp) - FX_MUL(horiz, sp);
+    extent = (extent >> 1) + (extent >> 3) + pad;
+    return up >= -extent && up <= extent;
+}
+
 /* Fast zero-radius BSP LOS check from the active camera to a 3P Spartan.
  * Fast path: 1 ray to chest when clearly visible; falls back to head/pelvis and
  * lateral shoulder corner-peek probes within 10 wu (30.5 m) so peeking Spartans
@@ -90,6 +109,8 @@ static int actor_los_visible(const vbe_camera *cam, const actor *a, fx tx, fx ty
     fx to[3];
     fx chest_y, head_y, dx, dz, dist;
     int32_t hit;
+
+    if (!view_point_in_frustum(cam, tx, ty + 65536, tz, 2 * FX_ONE)) return 0;
 
     to[0] = tx;
     to[2] = tz;
@@ -549,7 +570,7 @@ static void draw_portal_field(const vbe_camera *cam, unsigned index)
 
 static void add_portal_fields(const vbe_camera *cam)
 {
-    enum { MAX_FIELDS = 2, CENTER_PROBES = 8, SECOND_FIELD_SEARCH = 3, EDGE_FIELDS = 4 };
+    enum { MAX_FIELDS = 2, CENTER_PROBES = 4, SECOND_FIELD_SEARCH = 2, EDGE_FIELDS = 2 };
     struct { unsigned index; fx depth; } nearby[CENTER_PROBES];
     const unsigned first = halo_portal_field_offsets[game.setup.arena];
     const unsigned end = halo_portal_field_offsets[game.setup.arena + 1];
@@ -635,7 +656,7 @@ static void add_pickups(const vbe_camera *cam)
     fx depths[VBE_MAX_BILLBOARDS];
     int i;
 
-    if (first == VBE_MAX_BILLBOARDS) return;
+    if (first >= VBE_MAX_BILLBOARDS) return;
     for (i = 0; i < game.pickup_count; ++i) {
         const pickup *p = &game.pickups[i];
         fx dx, dy, dz, depth, extent, x, y;
@@ -648,7 +669,7 @@ static void add_pickups(const vbe_camera *cam)
         depth = FX_MUL(dx, zx) + FX_MUL(dy, sp) + FX_MUL(dz, zz);
         if (depth < FX_NEAR * 2) continue;
         extent = depth >> cam->zoom_shift;
-        if (extent > 49 * FX_ONE) continue; /* projects to under two rows */
+        if (extent > 28 * FX_ONE) continue; /* distant pickups are tiny specks; keep BSP marks lean */
         x = FX_MUL(dx, cy) + FX_MUL(dz, -sy);
         if (x > extent + width / 2 + cam->eye_half + 512 ||
             x < -extent - width / 2 - cam->eye_half - 512) continue;
@@ -708,6 +729,7 @@ static void add_effects(const actor *me, int player, const vbe_camera *cam)
             vbe_billboard *board;
 
             if (!anim->count) continue;
+            if (!view_point_in_frustum(cam, e->x, e->y, e->z, FX_ONE * 3 / 2)) continue;
             if (is_shield || is_blood) {
                 if (in_fp && e->owner == player) continue;
                 if (world_ray(cam_pos, epos, &hit) && hit < FX_ONE - 2048) continue;
@@ -1022,17 +1044,21 @@ static int view_targeted(const vbe_camera *cam, int player, int weapon)
         if (index == player || !other->alive || other->team >= 2) continue;
         is_ally = game_allies(other, me);
         if (!is_ally && !halo_camo_visibility(other)) continue;
-        mid_y = other->crouched ? 49152 : (ACTOR_HEIGHT / 2);
-        half_h = mid_y;
-        dx = other->x - cam->x;
-        dy = other->y + mid_y - cam->y;
-        dz = other->z - cam->z;
-        forward = FX_MUL(dx, fwd_x) + FX_MUL(dy, sp) + FX_MUL(dz, fwd_z);
-        if (forward <= 0 || forward >= (is_ally ? ally_nearest : enemy_nearest)) continue;
-        side = FX_MUL(dx, cy) - FX_MUL(dz, sy);
-        if (side <= -ACTOR_RADIUS || side >= ACTOR_RADIUS) continue;
-        up = FX_MUL(dy, cp) - FX_MUL(FX_MUL(dx, sy) + FX_MUL(dz, cy), sp);
-        if (up <= -half_h || up >= half_h) continue;
+        /* Match sim.c ray_actor() hitbox dimensions so red reticle lock == guaranteed hit. */
+        mid_y = other->crouched ? 42000 : 58982;
+        half_h = other->crouched ? 42000 : 58000;
+        {
+            fx lock_r = is_ally ? ACTOR_RADIUS : (36000 + game.setup.aim_assist * 5000);
+            dx = other->x - cam->x;
+            dy = other->y + mid_y - cam->y;
+            dz = other->z - cam->z;
+            forward = FX_MUL(dx, fwd_x) + FX_MUL(dy, sp) + FX_MUL(dz, fwd_z);
+            if (forward <= 0 || forward >= (is_ally ? ally_nearest : enemy_nearest)) continue;
+            side = FX_MUL(dx, cy) - FX_MUL(dz, sy);
+            if (side <= -lock_r || side >= lock_r) continue;
+            up = FX_MUL(dy, cp) - FX_MUL(FX_MUL(dx, sy) + FX_MUL(dz, cy), sp);
+            if (up <= -half_h || up >= half_h) continue;
+        }
         to[0] = other->x;
         to[1] = other->y + mid_y;
         to[2] = other->z;
@@ -1277,13 +1303,13 @@ static void draw_world_streaks(const vbe_camera *cam, uint32_t *left, uint32_t *
             a[1] = a[1] + FX_MUL(dy, t0);
             a[2] = a[2] + FX_MUL(dz, t0);
         }
+        if (!clip_project_seg(cam, sy, cy, sp, cp, a, b, ol, or_r)) continue;
         mid[0] = (a[0] + b[0]) >> 1;
         mid[1] = (a[1] + b[1]) >> 1;
         mid[2] = (a[2] + b[2]) >> 1;
         if (world_ray(cam_p, mid, &hit) && hit < FX_ONE - 4096) {
             if (world_ray(cam_p, b, &hit) && hit < FX_ONE - 4096) continue;
         }
-        if (!clip_project_seg(cam, sy, cy, sp, cp, a, b, ol, or_r)) continue;
         thick = tr->kind == TRACER_SNIPER || tr->kind == TRACER_CHAINGUN;
         stipple = tr->kind == TRACER_SNIPER && tr->age > (tr->max_age >> 1);
         if (tr->age > (tr->max_age * 2) / 3) core = 2;
@@ -1303,6 +1329,7 @@ static void draw_world_streaks(const vbe_camera *cam, uint32_t *left, uint32_t *
             p->kind == PROJ_FLAME || p->kind == PROJ_WARTHOG || p->kind == PROJ_TANK_COAX)
             continue;
         a[0] = p->x; a[1] = p->y; a[2] = p->z;
+        if (!view_point_in_frustum(cam, a[0], a[1], a[2], 2 * FX_ONE)) continue;
         if (p->kind == PROJ_SWARM && p->attached >= 0) {
             /* Compact glowing crystal needle jutting cleanly out of the victim's armor ("shard up"). */
             fx dcx = cam->x - a[0], dcy = cam->y - a[1], dcz = cam->z - a[2];
@@ -1470,7 +1497,8 @@ void view_draw(int player, uint32_t *left, uint32_t *right)
     draw_world_streaks(&cam, left, right);
     if (has_waypoint) {
         menu_waypoint(left, waypoint[0], waypoint[1] + waypoint[3], waypoint[2]);
-        menu_waypoint(right, waypoint[0], waypoint[1] - waypoint[3], waypoint[2]);
+        if (right && right != left)
+            menu_waypoint(right, waypoint[0], waypoint[1] - waypoint[3], waypoint[2]);
     }
 #endif
 }

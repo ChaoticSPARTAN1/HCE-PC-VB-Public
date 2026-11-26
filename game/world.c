@@ -344,13 +344,16 @@ void world_move(fx *x, fx *y, fx *z, fx *vx, fx *vy, fx *vz, fx radius, fx heigh
     fx nz = *z + *vz;
     fx ny, ground;
 
-    if (world_blocked(nx, *y, *z, radius, height)) {
+    if (*vx != 0 && world_blocked(nx, *y, *z, radius, height)) {
         nx = *x;
         *vx = 0;
     }
-    if (world_blocked(nx, *y, nz, radius, height)) {
+    if (*vz != 0 && world_blocked(nx, *y, nz, radius, height)) {
         nz = *z;
         *vz = 0;
+    }
+    if (*on_ground && nx == *x && nz == *z && *vy == 0) {
+        return;
     }
     *x = nx;
     *z = nz;

@@ -90,24 +90,53 @@ static void put_rows(uint32_t *fb, int x, int y, uint32_t bits, uint32_t mask)
 
 void hud_rect(uint32_t *fb, int x, int y, int w, int h, int shade)
 {
-    uint32_t row = (uint32_t)shade * 0x55555555u;
-    int i;
+    int x0 = x < 0 ? 0 : x;
+    int x1 = x + w > VBE_W ? VBE_W : x + w;
+    int y0 = y < 0 ? 0 : y;
+    int y1 = y + h > VBE_H ? VBE_H : y + h;
+    uint32_t row, m0, m1, v0, v1;
+    int w0, w1, c;
 
-    for (i = 0; i < w; i++) {
-        int done = 0;
+    if (x0 >= x1 || y0 >= y1) return;
+    row = (uint32_t)shade * 0x55555555u;
+    w0 = y0 >> 4;
+    w1 = (y1 - 1) >> 4;
+    m0 = 0xFFFFFFFFu << ((y0 & 15) * 2);
+    m1 = 0xFFFFFFFFu >> ((15 - ((y1 - 1) & 15)) * 2);
+    if (w0 == w1) {
+        uint32_t m = m0 & m1;
+        uint32_t nm = ~m;
+        uint32_t v = row & m;
+        uint32_t *col = fb + x0 * STRIDE + w0;
 
-        while (done < h) {
-            int n = h - done > 16 ? 16 : h - done;
-            uint32_t mask = n == 16 ? 0xFFFFFFFFu : (1u << (n * 2)) - 1u;
+        for (c = x0; c < x1; ++c, col += STRIDE) {
+            *col = (*col & nm) | v;
+        }
+        return;
+    }
+    v0 = row & m0;
+    v1 = row & m1;
+    {
+        uint32_t nm0 = ~m0, nm1 = ~m1;
+        uint32_t *col = fb + x0 * STRIDE;
+        int mid;
 
-            put_rows(fb, x + i, y + done, row & mask, mask);
-            done += n;
+        for (c = x0; c < x1; ++c, col += STRIDE) {
+            col[w0] = (col[w0] & nm0) | v0;
+            for (mid = w0 + 1; mid < w1; ++mid) {
+                col[mid] = row;
+            }
+            col[w1] = (col[w1] & nm1) | v1;
         }
     }
 }
 
 static void glyph(uint32_t *fb, int x, int y, int ch, int shade)
 {
+    static const uint8_t expand4[16] = {
+        0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+        0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55
+    };
     const uint8_t *g;
     int c;
 
@@ -118,16 +147,42 @@ static void glyph(uint32_t *fb, int x, int y, int ch, int shade)
         return;
     }
     g = &art_font[(ch - 32) * 5];
-    for (c = 0; c < 5; c++) {
-        uint32_t bits = 0;
-        uint32_t lines = g[c];
-        int r;
+    if ((unsigned)x <= VBE_W - 6u && (unsigned)y <= VBE_H - 7u) {
+        uint32_t *col = fb + x * STRIDE + (y >> 4);
+        int shift = (y & 15) * 2;
+        uint32_t mask_lo = ~(0x3FFFu << shift);
+        uint32_t spill = shift ? (0x3FFFu >> (32 - shift)) : 0u;
+        uint32_t mask_hi = ~spill;
+        uint32_t sh = (uint32_t)shade;
 
-        for (r = 0; r < 7; r++) {
-            if (lines & (1u << r)) {
-                bits |= (uint32_t)shade << (r * 2);
+        if (!spill) {
+            for (c = 0; c < 5; c++, col += STRIDE) {
+                uint32_t lines = g[c];
+                uint32_t b = (uint32_t)expand4[lines & 15u] |
+                             ((uint32_t)expand4[lines >> 4] << 8);
+                uint32_t bits = sh == 3u ? (b | (b << 1)) : sh == 2u ? (b << 1) : sh ? b : 0u;
+                col[0] = (col[0] & mask_lo) | (bits << shift);
             }
+            col[0] &= mask_lo;
+        } else {
+            int rshift = 32 - shift;
+            for (c = 0; c < 5; c++, col += STRIDE) {
+                uint32_t lines = g[c];
+                uint32_t b = (uint32_t)expand4[lines & 15u] |
+                             ((uint32_t)expand4[lines >> 4] << 8);
+                uint32_t bits = sh == 3u ? (b | (b << 1)) : sh == 2u ? (b << 1) : sh ? b : 0u;
+                col[0] = (col[0] & mask_lo) | (bits << shift);
+                col[1] = (col[1] & mask_hi) | (bits >> rshift);
+            }
+            col[0] &= mask_lo;
+            col[1] &= mask_hi;
         }
+        return;
+    }
+    for (c = 0; c < 5; c++) {
+        uint32_t lines = g[c];
+        uint32_t bits = ((uint32_t)expand4[lines & 15u] |
+                         ((uint32_t)expand4[lines >> 4] << 8)) * (uint32_t)shade;
         put_rows(fb, x + c, y, bits, 0x3FFFu);
     }
     put_rows(fb, x + 5, y, 0, 0x3FFFu);
@@ -309,12 +364,25 @@ static void draw_gun(uint32_t *fb, const uint32_t *gun, int dx, int dy)
 
         if ((unsigned)x >= VBE_W) continue;
         col_fb = fb + x * STRIDE;
+        if (!(occupied & 0xFFu)) { occupied >>= 8; dst_row += 8; }
+        if (!(occupied & 0xFu)) { occupied >>= 4; dst_row += 4; }
         if (!sh) {
-            for (; occupied; occupied >>= 1, ++dst_row) {
-                if (occupied & 1u) {
-                    unsigned index = *column++;
-                    if ((unsigned)dst_row < VBE_H / 16) {
-                        blend_gun_word(col_fb + dst_row, halo_gun_pixel_words[index] & coverage);
+            if (gun_coverage == 4u) {
+                for (; occupied; occupied >>= 1, ++dst_row) {
+                    if (occupied & 1u) {
+                        unsigned index = *column++;
+                        if ((unsigned)dst_row < VBE_H / 16) {
+                            blend_gun_word(col_fb + dst_row, halo_gun_pixel_words[index]);
+                        }
+                    }
+                }
+            } else {
+                for (; occupied; occupied >>= 1, ++dst_row) {
+                    if (occupied & 1u) {
+                        unsigned index = *column++;
+                        if ((unsigned)dst_row < VBE_H / 16) {
+                            blend_gun_word(col_fb + dst_row, halo_gun_pixel_words[index] & coverage);
+                        }
                     }
                 }
             }
@@ -322,7 +390,7 @@ static void draw_gun(uint32_t *fb, const uint32_t *gun, int dx, int dy)
             for (; occupied; occupied >>= 1, ++dst_row) {
                 if (occupied & 1u) {
                     unsigned index = *column++;
-                    uint32_t px = halo_gun_pixel_words[index] & coverage;
+                    uint32_t px = gun_coverage == 4u ? halo_gun_pixel_words[index] : (halo_gun_pixel_words[index] & coverage);
                     if (px) {
                         uint32_t lo = px << sh;
                         uint32_t hi = px >> rsh;
@@ -429,9 +497,44 @@ static void visor_draw(uint32_t *fb, int x, int y, const visor_sprite *sprite)
     const uint32_t *data = sprite->pixels;
     const uint32_t *coverage = sprite->mask;
     int col, row;
+    int w = sprite->w, h = sprite->h;
 
-    for (col = 0; col < sprite->w; ++col) {
-        for (row = 0; row < sprite->h; row += 16) {
+    if (x >= 0 && x + w <= VBE_W && y >= 0 && y + h <= VBE_H) {
+        int rows = (h + 15) >> 4;
+        int w_base = y >> 4;
+        int shift = (y & 15) * 2;
+        int rshift = 32 - shift;
+        uint32_t *col_fb = fb + x * STRIDE + w_base;
+
+        if (!shift) {
+            for (col = 0; col < w; ++col, col_fb += STRIDE) {
+                for (row = 0; row < rows; ++row) {
+                    uint32_t pixels = *data++;
+                    uint32_t nz = (pixels | (pixels >> 1)) & 0x55555555u;
+                    uint32_t mask = coverage ? *coverage++ : (nz | (nz << 1));
+                    if (mask) col_fb[row] = (col_fb[row] & ~mask) | pixels;
+                }
+            }
+        } else {
+            for (col = 0; col < w; ++col, col_fb += STRIDE) {
+                for (row = 0; row < rows; ++row) {
+                    uint32_t pixels = *data++;
+                    uint32_t nz = (pixels | (pixels >> 1)) & 0x55555555u;
+                    uint32_t mask = coverage ? *coverage++ : (nz | (nz << 1));
+                    if (mask) {
+                        uint32_t m_lo = mask << shift;
+                        uint32_t m_hi = mask >> rshift;
+                        col_fb[row] = (col_fb[row] & ~m_lo) | (pixels << shift);
+                        if (m_hi) col_fb[row + 1] = (col_fb[row + 1] & ~m_hi) | (pixels >> rshift);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    for (col = 0; col < w; ++col) {
+        for (row = 0; row < h; row += 16) {
             uint32_t pixels = *data++;
             uint32_t mask = (pixels | (pixels >> 1)) & 0x55555555u;
 
@@ -1707,6 +1810,20 @@ void hud_draw_local_frame(int player, uint32_t *left, uint32_t *right, int depth
     snapshot.zone_index = game.zone_index;
     snapshot.zone_owner = game.zone_owner;
     snapshot.tracker_cursor = tracker_cursor;
+
+    if (!profile.stereo && depth == 0 && visor_depth == 0) {
+        view_draw(player, left, 0);
+        hud_frame = &snapshot;
+        hud_draw(player, left, 0, 0, flash);
+        if (scores) {
+            hud_scores(left, player, 0);
+        } else if (wheel) {
+            draw_wheel(left, wedge, game.setup.sandbox, 0);
+        }
+        hud_frame = 0;
+        plat_copy_fb(right, left);
+        return;
+    }
 
     view_draw(player, left, right);
     hud_frame = &snapshot;

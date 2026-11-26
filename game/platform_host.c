@@ -33,6 +33,7 @@ uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback) { (void)clock; return 
 uint32_t plat_ticks(void) { return ticks_now & 0xFFFFu; }
 uint32_t *plat_left(void) { return buffers[back * 2]; }
 uint32_t *plat_right(void) { return buffers[back * 2 + 1]; }
+void plat_copy_fb(uint32_t *dst, const uint32_t *src) { memcpy(dst, src, sizeof(buffers[0])); }
 void plat_wait_clear(void) {}
 
 void plat_flip(void)

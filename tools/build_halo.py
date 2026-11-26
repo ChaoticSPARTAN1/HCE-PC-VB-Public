@@ -632,7 +632,8 @@ def build(cache, xbox_maps, pc_maps, pc_v5_maps, gba, baked, playable_maps, *,
                  "fixmath", "halo_audio", "link", "platform_vb")]
     for source in sources:
         obj = out / (Path(source).stem + ".o")
-        source_flags = ["-O3" if flag == "-O2" else flag for flag in flags] if source == "engine/src/vbe.c" else flags
+        source_flags = (["-O3" if flag == "-O2" else flag for flag in flags]
+                        if source in ("engine/src/vbe.c", "game/world.c", "game/hud.c") else flags)
         run(gcc, *source_flags, "-c", source, "-o", obj)
         objects.append(obj)
     basename = "halo-combat-evolved" if world_resolution == 50 else "halo-combat-evolved-25pct"

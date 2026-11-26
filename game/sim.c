@@ -287,6 +287,7 @@ static void kill_actor(int victim, int attacker)
     game.killing_spree[victim] = 0;
     cancel_charge(a);
     a->sniper_bolt = a->recoil_ticks = a->shell_bump_ticks = a->shotgun_pump_pending = 0;
+    a->fire_buffer = a->turn_hold = 0;
     a->shield_fx_ticks = a->shield_fx_kind = 0;
     if (victim == link_player()) {
         static const uint8_t death_waves[5] = {
@@ -856,6 +857,31 @@ static void fire_weapon(int index, const weapon_def *w)
     default: break;
     }
     if (kind != PROJ_NONE) {
+        if (index < game.setup.humans && game.setup.aim_assist > 0 &&
+            (kind == PROJ_PLASMA || kind == PROJ_PLASMA_PISTOL || kind == PROJ_SWARM)) {
+            fx along, limit = w->range;
+            int32_t wt;
+            fx to[3] = { eye[0] + FX_MUL(dir[0], limit), eye[1] + FX_MUL(dir[1], limit),
+                         eye[2] + FX_MUL(dir[2], limit) };
+            if (world_ray(eye, to, &wt)) limit = FX_MUL(limit, wt);
+            int locked = ray_actor(index, eye, dir, limit, &along, 0);
+            if (locked >= 0 && !game_allies(&game.actors[locked], a) &&
+                halo_camo_visibility(&game.actors[locked])) {
+                const actor *t = &game.actors[locked];
+                fx tx = t->x - eye[0];
+                fx ty = t->y + (t->crouched ? 42000 : 58982) - eye[1];
+                fx tz = t->z - eye[2];
+                fx dist = fx_dist3d(tx, ty, tz);
+                if (dist > FX_ONE) {
+                    int32_t d10 = dist >> 10;
+                    if (d10 > 0) {
+                        dir[0] = ((tx >> 10) << 16) / d10;
+                        dir[1] = ((ty >> 10) << 16) / d10;
+                        dir[2] = ((tz >> 10) << 16) / d10;
+                    }
+                }
+            }
+        }
         add_spread(dir, w->spread);
         sim_launch(index, kind, eye, dir, w->speed, w->damage, w->splash, life);
         return;
@@ -906,6 +932,7 @@ static void start_reload(actor *a, const weapon_def *w)
     a->reload = w->reload_ticks;
 #ifdef HALO_IMPORT
     a->shotgun_pump_pending = 0;
+    a->fire_buffer = 0;
     a->reload_shell = a->weapon[s] == HALO_W_SHOTGUN;
     if (a == &game.actors[link_player()]) halo_weapon_sound(a->weapon[s], HALO_SOUND_RELOAD);
     cancel_charge(a);
@@ -1172,7 +1199,13 @@ static void halo_primary(int index, const actor_cmd *cmd, uint32_t pressed, cons
             }
         }
     }
-    if (!held || a->cool || (!automatic && !pressed_fire)) return;
+    if (a->fire_buffer) --a->fire_buffer;
+    if (!automatic && pressed_fire && a->cool > 0 && a->cool <= 4 && !a->reload && !a->melee && !a->swap) {
+        a->fire_buffer = 3;
+    }
+    if (a->cool || (!automatic && !pressed_fire && !a->fire_buffer) || (automatic && !held)) return;
+    if (!automatic && !held && !a->fire_buffer) return;
+    a->fire_buffer = 0;
     if (!a->clip[slot] || (id != HALO_W_FUEL_ROD && a->clip[slot] < rule->cost)) {
         if (a->reserve[slot] > 0) start_reload(a, w);
         else if (pressed_fire && index == link_player()) game.sfx_flags |= SFX_EMPTY;
@@ -1578,15 +1611,70 @@ static int ladder_move(int index, int jump)
 }
 #endif
 
+#ifdef HALO_IMPORT
+/* Fast check whether a live visible enemy lies inside the human aim friction cone. */
+static int aim_target_friction(int index, const actor *a)
+{
+    fx eye[3], dir[3], along;
+    int hit;
+
+    if (!game.setup.aim_assist) return 0;
+    eye_of(a, eye);
+    forward_of(a, dir);
+    hit = ray_actor(index, eye, dir, 48 * FX_ONE, &along, 0);
+    return hit >= 0 && !game_allies(&game.actors[hit], a) &&
+           halo_camo_visibility(&game.actors[hit]);
+}
+#endif
+
 static void move_actor(int index, const actor_cmd *cmd)
 {
     actor *a = &game.actors[index];
     int32_t yaw;
     fx sy, cy, wish_x, wish_z, top, ax, az;
     int32_t pitch_limit = PITCH_LIMIT * 16;
+    int32_t dyaw = cmd->turn * (TURN_SPEED / 5);
+    int32_t dpitch = cmd->look * (LOOK_SPEED / 5);
 
-    a->yaw16 += cmd->turn * (TURN_SPEED / 5);
-    a->pitch16 += cmd->look * (LOOK_SPEED / 5);
+#ifdef HALO_IMPORT
+    if (index < game.setup.humans) {
+        int weapon = a->weapon[a->slot];
+        int zshift = 0;
+        if (a->zoom && weapon >= 0) {
+            const halo_reticle_tuning *tuning = &halo_reticle_tunings[weapon];
+            unsigned zoom = a->zoom == 1 ? tuning->min_zoom : tuning->max_zoom;
+            zshift = zoom >= 8 ? 3 : zoom >= 4 ? 2 : zoom >= 2 ? 1 : 0;
+        }
+        if (dyaw || dpitch) {
+            if (zshift) {
+                if (dyaw) {
+                    int32_t s = dyaw >> zshift;
+                    dyaw = s ? s : (dyaw > 0 ? 2 : -2);
+                }
+                if (dpitch) {
+                    int32_t s = dpitch >> zshift;
+                    dpitch = s ? s : (dpitch > 0 ? 2 : -2);
+                }
+            } else {
+                /* First tick of a directional tap steps smoothly for micro-aim precision. */
+                if (!a->turn_hold) {
+                    dyaw = (dyaw * 5) >> 3;
+                    dpitch = (dpitch * 5) >> 3;
+                }
+                /* Subtle Halo CE sticky-reticle friction when tracking an enemy. */
+                if (aim_target_friction(index, a)) {
+                    dyaw = (dyaw * 5) >> 3;
+                    dpitch = (dpitch * 5) >> 3;
+                }
+            }
+            if (a->turn_hold < 8) ++a->turn_hold;
+        } else {
+            a->turn_hold = 0;
+        }
+    }
+#endif
+    a->yaw16 += dyaw;
+    a->pitch16 += dpitch;
     if (a->pitch16 > pitch_limit) a->pitch16 = pitch_limit;
     if (a->pitch16 < -pitch_limit) a->pitch16 = -pitch_limit;
     yaw = a->yaw16 >> 4;
@@ -1871,6 +1959,7 @@ void sim_spawn(int index)
     a->sniper_bolt = a->recoil_ticks = a->shell_bump_ticks = 0;
     a->shield_low_cool = a->visor_flash_ticks = a->visor_flash_kind = 0;
     a->shotgun_pump_pending = 0;
+    a->fire_buffer = a->turn_hold = 0;
     memset(a->damage_from, 0, sizeof(a->damage_from));
 #endif
     a->stuck = 0;

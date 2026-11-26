@@ -130,10 +130,44 @@ void *memcpy(void *target, const void *source, unsigned long size)
     uint8_t *d = (uint8_t *)target;
     const uint8_t *s = (const uint8_t *)source;
 
+    if ((((uint32_t)d | (uint32_t)s) & 3u) == 0) {
+        while (size >= 16) {
+            uint32_t *dw = (uint32_t *)d;
+            const uint32_t *sw = (const uint32_t *)s;
+            dw[0] = sw[0]; dw[1] = sw[1]; dw[2] = sw[2]; dw[3] = sw[3];
+            d += 16; s += 16; size -= 16;
+        }
+        while (size >= 4) {
+            *(uint32_t *)d = *(const uint32_t *)s;
+            d += 4; s += 4; size -= 4;
+        }
+    }
     while (size--) {
         *d++ = *s++;
     }
     return target;
+}
+
+void plat_copy_fb(uint32_t *dst, const uint32_t *src)
+{
+    uint32_t *d = dst;
+    const uint32_t *s = src;
+    uint32_t *end = dst + 384 * 16;
+
+    do {
+        uint32_t w0 = s[0], w1 = s[1], w2 = s[2], w3 = s[3];
+        uint32_t w4 = s[4], w5 = s[5], w6 = s[6], w7 = s[7];
+        d[0] = w0; d[1] = w1; d[2] = w2; d[3] = w3;
+        d[4] = w4; d[5] = w5; d[6] = w6; d[7] = w7;
+        {
+            uint32_t w8 = s[8], w9 = s[9], w10 = s[10], w11 = s[11];
+            uint32_t w12 = s[12], w13 = s[13];
+            d[8] = w8; d[9] = w9; d[10] = w10; d[11] = w11;
+            d[12] = w12; d[13] = w13;
+        }
+        s += 16;
+        d += 16;
+    } while (d < end);
 }
 
 static uint32_t displayed_bank(void)

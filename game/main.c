@@ -306,6 +306,40 @@ static void draw_match(void)
         return;
     }
 #endif
+    if (!profile.stereo) {
+        view_draw(player, left, 0);
+        hud_draw(player, left, 0, 0, charge_flash);
+#ifdef HALO_IMPORT
+        if (scores_held && mode == MODE_MATCH) {
+            hud_scores(left, player, 0);
+        } else
+#endif
+        if (wheel_open) {
+            hud_wheel(left, wheel_choice, game.setup.sandbox);
+        }
+#ifndef HALO_IMPORT
+        if (scores_held || mode == MODE_OVER) {
+            hud_scores(left, player, 0);
+        }
+#endif
+        if (mode == MODE_PAUSE) {
+#ifdef HALO_IMPORT
+            menu_pause_draw(left, 0);
+#else
+            hud_text(left, 174, 92, "PAUSED", 3);
+#endif
+        }
+#ifndef HALO_IMPORT
+        if (mode == MODE_OVER) {
+            const char *text = link_lost ? "LINK LOST" :
+                game.winner == game.actors[player].team ? "YOU WIN" : "YOU LOSE";
+            hud_text(left, 171, 40, text, 3);
+            if (link_lost) hud_text(left, 144, 55, "B BACK TO LOBBY", 2);
+        }
+#endif
+        plat_copy_fb(right, left);
+        return;
+    }
     view_draw(player, left, right);
     hud_draw(player, left, depth, visor_depth, charge_flash);
     hud_draw(player, right, -depth, -visor_depth, charge_flash);

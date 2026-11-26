@@ -197,6 +197,7 @@ typedef struct {
     uint8_t shield_low_cool;
     uint8_t visor_flash_ticks, visor_flash_kind;
     uint8_t shotgun_pump_pending;
+    uint8_t fire_buffer, turn_hold;
 #endif
     fx      last_x, last_z;
 } actor;
