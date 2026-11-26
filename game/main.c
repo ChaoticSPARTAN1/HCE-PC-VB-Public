@@ -23,6 +23,7 @@ static uint8_t mode;
 static uint8_t pause_trigger_released;
 #endif
 static uint8_t wheel_open, wheel_choice, select_held, wheel_moved, wheel_swallow;
+static uint8_t wheel_dpad_latch, melee_lock, b_swallow, b_defer;
 #ifndef HALO_IMPORT
 static uint16_t over_wait;
 #endif
@@ -31,7 +32,8 @@ static uint8_t crouch_on, scores_held;
 static uint32_t pad_last;
 static uint32_t last_tick_time;
 static uint32_t tick_debt;
-static uint8_t link_waiting, link_pending, link_lost;
+static uint8_t link_waiting, link_pending, link_lost, link_rendered_valid;
+static uint32_t link_rendered_tick;
 static actor_cmd link_cmd;
 #ifdef HALO_IMPORT
 static int charge_flash_pending;
@@ -39,20 +41,29 @@ static int flash_weapon_pending = -1;
 static int recoil_weapon_pending = -1;
 static uint8_t pause_action;
 static uint8_t result_ready, result_leave;
+
+static void stop_match_audio_loops(void)
+{
+    halo_flame_stop();
+    halo_engine_update(0);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
+    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+}
 #endif
+
+static void wheel_reset(void);
 
 static void enter_pause(void)
 {
     mode = MODE_PAUSE;
+    wheel_reset();
+    b_defer = 0;
 #ifdef HALO_COOPERATIVE_RENDER
     if (!link_active())
         pause_trigger_released = (game.actors[0].last_buttons & CMD_FIRE) && !(pad_last & PAD_R);
 #endif
 #ifdef HALO_IMPORT
-    halo_flame_stop();
-    halo_engine_update(0);
-    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
-    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+    stop_match_audio_loops();
     menu_pause_begin();
     pause_action = MENU_STAY;
 #endif
@@ -101,6 +112,7 @@ static void wheel_reset(void)
     wheel_open = 0;
     wheel_moved = 0;
     wheel_swallow = 0;
+    wheel_dpad_latch = 0;
     wheel_choice = 8;
     scores_held = 0;
     select_held = 0;
@@ -111,6 +123,7 @@ void input_command(uint32_t pad, actor_cmd *cmd)
 {
     uint32_t pressed = pad & ~pad_last;
     uint32_t released = pad_last & ~pad;
+    uint32_t dpad_mask = PAD_LU | PAD_LD | PAD_LL | PAD_LR;
     int sens = profile.sensitivity;
     uint16_t buttons = 0;
 
@@ -124,13 +137,23 @@ void input_command(uint32_t pad, actor_cmd *cmd)
     } else if (pad & PAD_SELECT) {
         int dir = wheel_direction(pad);
 
+        if (pressed & PAD_SELECT) {
+            /* Ignore pre-held movement D-pad on tap so Select still swaps weapons/seats. */
+            wheel_dpad_latch = ((pad & ~pressed) & dpad_mask) != 0;
+        }
+        if (wheel_dpad_latch && ((pressed & dpad_mask) || !(pad & dpad_mask))) {
+            wheel_dpad_latch = 0;
+        }
         if (select_held < 255) {
             select_held++;
         }
         if (select_held >= WHEEL_OPEN_TICKS) {
             wheel_open = 1;
         }
-        if (dir >= 0) {
+        if (select_held >= WHEEL_TAP_TICKS) {
+            wheel_dpad_latch = 0;
+        }
+        if (dir >= 0 && !wheel_dpad_latch) {
             wheel_choice = (uint8_t)dir;   /* pointing opens it at once */
             wheel_moved = 1;
             wheel_open = 1;
@@ -144,6 +167,8 @@ void input_command(uint32_t pad, actor_cmd *cmd)
         } else if (wheel_open && pressed & PAD_B && wheel_choice < 8) {
             buttons |= wheel_run(wheel_choice);
             wheel_swallow = 1;
+            b_swallow = 1;
+            b_defer = 0;
         }
     } else if (released & PAD_SELECT) {
         if (!wheel_moved && select_held < WHEEL_TAP_TICKS) {
@@ -165,14 +190,46 @@ void input_command(uint32_t pad, actor_cmd *cmd)
     if (pad & PAD_RD) cmd->look = (int8_t)(profile.invert ? sens : -sens);
     if (pad & PAD_R) buttons |= CMD_FIRE;
     if (pad & PAD_L) buttons |= CMD_GRENADE;
+    if (b_swallow && !(pad & PAD_B)) {
+        b_swallow = 0;
+    }
     if ((pad & (PAD_A | PAD_B)) == (PAD_A | PAD_B)) {
         buttons |= CMD_MELEE;
+        melee_lock = 1;
+        b_defer = 0;
+    } else if (melee_lock) {
+        /* Suppress single-button edges until both A and B release after melee chord. */
+        if (!(pad & (PAD_A | PAD_B))) {
+            melee_lock = 0;
+        }
     } else {
-        if (pad & PAD_A) buttons |= CMD_JUMP;
-        if (pad & PAD_B && !(pad & PAD_SELECT)) buttons |= CMD_RELOAD;
+        if (pad & PAD_A) {
+            buttons |= CMD_JUMP;
+            b_defer = 0;
+        }
+        if (!b_swallow && !(pad & PAD_SELECT)) {
+            if (b_defer) {
+                /* Previous tick saw solo B; A did not join -> emit Reload/Interact now. */
+                buttons |= CMD_RELOAD;
+                b_defer = 0;
+            } else if (pressed & PAD_B) {
+                /* 1-tick chord grace window so B-before-A melee never triggers Reload/Exit. */
+                b_defer = 1;
+            } else if (pad & PAD_B) {
+                buttons |= CMD_RELOAD;
+            }
+        } else {
+            b_defer = 0;
+        }
     }
     if (crouch_on) {
-        buttons |= CMD_CROUCH;
+        const actor *me = &game.actors[link_player()];
+
+        if ((buttons & CMD_JUMP) || !me->alive || me->vehicle >= 0) {
+            crouch_on = 0;
+        } else {
+            buttons |= CMD_CROUCH;
+        }
     }
     if (pressed & PAD_START) {
         if (link_active()) buttons |= CMD_LINK_PAUSE;
@@ -191,6 +248,7 @@ static void local_input_rebase(uint32_t pad, unsigned history_flags)
     uint16_t buttons = 0;
 
     pad_last = pad;
+    melee_lock = b_swallow = b_defer = 0;
     if (history_flags & 2u) {
         wheel_reset();
         wheel_swallow = (pad & PAD_SELECT) != 0;
@@ -228,9 +286,7 @@ static int run_match_tick(const actor_cmd *cmds)
     game.sfx_flags = 0;
     if (!game.over) return 1;
     mode = MODE_OVER;
-    halo_flame_stop();
-    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE_START);
-    halo_audio_stop_sound(HALO_WAVE_PLASMA_PISTOL_CHARGE);
+    stop_match_audio_loops();
     halo_announce(HALO_WAVE_GAME_OVER);
     tick_debt = 0;
     return 0;
@@ -485,7 +541,8 @@ static void start_match(const match_setup *setup, uint32_t pad)
 #endif
     mode = MODE_MATCH;
     pad_last = pad;
-    link_pending = link_lost = 0;
+    link_pending = link_lost = link_rendered_valid = 0;
+    melee_lock = b_swallow = b_defer = 0;
     wheel_reset();
     crouch_on = 0;
     audio_music(0);
@@ -786,6 +843,8 @@ void game_frame(void)
         pad = plat_pad_resync();
         unknown_history = 1;
         local_input_rebase(0, 3);
+    } else if (link_active() && plat_pad_history_lost()) {
+        pad = plat_pad_resync();
     }
 #endif
     if (tick_debt > limit) {
@@ -809,7 +868,10 @@ void game_frame(void)
                 link_stop();
                 link_lost = 1;
                 mode = MODE_OVER;
-#ifndef HALO_IMPORT
+                pad_last = pad;
+#ifdef HALO_IMPORT
+                stop_match_audio_loops();
+#else
                 over_wait = 100;
 #endif
                 tick_debt = 0;
@@ -823,7 +885,12 @@ void game_frame(void)
             }
             if ((cmds[0].buttons | cmds[1].buttons) & CMD_LINK_PAUSE) {
                 if (mode == MODE_MATCH) enter_pause();
-                else mode = MODE_MATCH;
+                else {
+                    mode = MODE_MATCH;
+#ifdef HALO_IMPORT
+                    pause_action = MENU_STAY;
+#endif
+                }
                 tick_debt = 0;
                 continue;
             }
@@ -904,6 +971,11 @@ void game_frame(void)
     }
 #ifdef HALO_IMPORT
     if (mode == MODE_OVER) return;
+    if (link_active() && mode == MODE_MATCH && link_pending &&
+        link_rendered_valid && link_rendered_tick == game.tick) {
+        /* Waiting on slower peer: skip re-rendering identical tick so we catch peer immediately. */
+        return;
+    }
 #endif
     render_start = plat_ticks();
 #ifdef HALO_COOPERATIVE_RENDER
@@ -919,6 +991,8 @@ void game_frame(void)
     }
 #endif
     present_frame(start, render_start);
+    link_rendered_tick = game.tick;
+    link_rendered_valid = 1;
 }
 
 void game_init(void)

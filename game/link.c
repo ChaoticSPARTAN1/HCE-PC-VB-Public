@@ -43,9 +43,6 @@ void link_setup(int is_host)
 void link_stop(void)
 {
     linked = 0;
-#ifdef HALO_IMPORT
-    peer_name[0] = 0;
-#endif
     plat_link_reset();
 }
 
@@ -101,7 +98,14 @@ int link_handshake(match_setup *setup)
 #endif
     }
     result = exchange(out, in, sizeof(out), 160);
-    if (result != 1) return result;
+    if (result != 1) {
+        /* A powered-off peer pulls COMCNT low on byte 0: keep waiting cleanly. */
+        if (result < 0 && host) {
+            plat_link_reset();
+            return 0;
+        }
+        return result;
+    }
     rules = host ? out : in;
     valid = in[0] == 0x4c && get_u32(in + 1) == LINK_BUILD_ID && in[5] == (host ^ 1)
         && rules[10] < world_arena_count() && rules[11] < RULE_COUNT
@@ -186,14 +190,22 @@ int link_exchange(const actor_cmd *mine, actor_cmd *theirs)
     out[4] = (uint8_t)mine->buttons;
     out[5] = (uint8_t)(mine->buttons >> 8);
     out[6] = check(out);
-    result = exchange(out, in, sizeof(out), 800);
-    if (result != 1)
-        return result < 0 || ((plat_ticks() - last_packet) & 0xFFFFu) >= 30000 ? -1 : 0;
-    valid = in[0] == sequence && in[6] == check(in) && (in[1] & 3) <= 2 && (in[1] >> 2) <= 2
-        && (int8_t)in[2] >= -10 && (int8_t)in[2] <= 10
-        && (int8_t)in[3] >= -10 && (int8_t)in[3] <= 10;
-    ready = valid ? 0xac : 0;
-    if (exchange(&ready, &peer_ready, 1, 20000) != 1 || !valid || peer_ready != 0xac) return -1;
+    {
+        int attempt;
+
+        for (attempt = 0; attempt < 3; ++attempt) {
+            result = exchange(out, in, sizeof(out), attempt ? 20000 : 800);
+            if (result != 1)
+                return result < 0 || ((plat_ticks() - last_packet) & 0xFFFFu) >= 30000 ? -1 : 0;
+            valid = in[0] == sequence && in[6] == check(in) && (in[1] & 3) <= 2 && (in[1] >> 2) <= 2
+                && (int8_t)in[2] >= -10 && (int8_t)in[2] <= 10
+                && (int8_t)in[3] >= -10 && (int8_t)in[3] <= 10;
+            ready = valid ? 0xac : 0;
+            if (exchange(&ready, &peer_ready, 1, 20000) != 1) return -1;
+            if (valid && peer_ready == 0xac) break;
+            if (attempt == 2) return -1;
+        }
+    }
     ++sequence;
     last_packet = plat_ticks();
     theirs->forward = (int8_t)((in[1] & 3) - 1);

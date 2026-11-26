@@ -12,6 +12,23 @@ static inline fx nav_height_distance(fx delta)
 }
 
 #ifdef HALO_IMPORT
+static int bot_weapon_rank(int id)
+{
+    switch (id) {
+    case HALO_W_ROCKET_LAUNCHER: return 9;
+    case HALO_W_FUEL_ROD:        return 8;
+    case HALO_W_SHOTGUN:         return 8;
+    case HALO_W_SNIPER_RIFLE:    return 7;
+    case HALO_W_NEEDLER:         return 7;
+    case HALO_W_PLASMA_RIFLE:    return 6;
+    case HALO_W_FLAMETHROWER:    return 6;
+    case HALO_W_ASSAULT_RIFLE:   return 4;
+    case HALO_W_PISTOL:          return 4;
+    case HALO_W_PLASMA_PISTOL:   return 3;
+    default:                     return 0;
+    }
+}
+
 static int bot_has_ammo(const actor *a, unsigned slot)
 {
     int id = a->weapon[slot];
@@ -283,7 +300,44 @@ static void pick_goal(int index, actor *a)
 #endif
     }
 #ifdef HALO_IMPORT
-    else if ((r & 3) != 0) {
+    else if (game.pickup_count && (r & 1) &&
+             bot_weapon_rank(a->weapon[0]) <= 4 && bot_weapon_rank(a->weapon[1]) <= 4) {
+        const pickup *best_p = 0;
+        fx best_d = 36 * FX_ONE;
+        unsigned i;
+
+        for (i = 0; i < game.pickup_count; ++i) {
+            const pickup *p = &game.pickups[i];
+            fx d;
+
+            if (!p->active || p->kind >= WEAPON_COUNT || !p->clip) continue;
+            if (bot_weapon_rank(p->kind) < 6) continue;
+            if (p->kind == a->weapon[0] || p->kind == a->weapon[1]) continue;
+            d = fx_dist3d(p->x - a->x, p->y - a->y, p->z - a->z);
+            if (d < best_d) {
+                best_d = d;
+                best_p = p;
+            }
+        }
+        if (best_p) {
+            gx = best_p->x; gy = best_p->y; gz = best_p->z;
+        } else {
+            const actor *nearest = 0;
+            fx best = 0x7FFFFFFF;
+
+            for (i = 0; i < MAX_ACTORS; ++i) {
+                const actor *o = &game.actors[i];
+                fx d = fx_dist3d(o->x - a->x, o->y - a->y, o->z - a->z);
+
+                if (o->alive && !game_allies(o, a) && d < best) {
+                    nearest = o;
+                    best = d;
+                }
+            }
+            if (!nearest) return;
+            gx = nearest->x; gy = nearest->y; gz = nearest->z;
+        }
+    } else if ((r & 3) != 0) {
         const actor *nearest = 0;
         fx best = 0x7FFFFFFF;
         unsigned i;
@@ -468,22 +522,24 @@ static int race_walk_blocked(actor *a, const fx goal[3])
 static void bot_try_weapon(const actor *a, actor_cmd *cmd)
 {
     unsigned slot = a->slot;
+    int cur = a->weapon[slot];
+    int cur_rank = bot_has_ammo(a, slot) ? bot_weapon_rank(cur) : 0;
     int has_secondary = a->weapon[slot ^ 1] >= 0;
 
-    if (game.setup.rule != RULE_SLAYER || game.vehicle_count || a->carrying >= 0 || a->ladder ||
-        a->cool || a->reload || a->swap ||
-        a->weapon[slot] > HALO_W_ASSAULT_RIFLE)
+    if (game.setup.rule == RULE_RACE || a->carrying >= 0 || a->ladder ||
+        a->cool || a->reload || a->swap)
         return;
     for (unsigned i = 0; i < game.pickup_count; ++i) {
         const pickup *p = &game.pickups[i];
         int weapon = p->kind;
+        int rank = bot_weapon_rank(weapon);
         fx dx = p->x - a->x, dy = p->y - a->y, dz = p->z - a->z;
 
         if (!p->active || weapon >= WEAPON_COUNT || !p->clip ||
-            weapon == a->weapon[slot] || weapon == a->weapon[slot ^ 1]) continue;
+            weapon == cur || weapon == a->weapon[slot ^ 1]) continue;
         if (dx < -2 * FX_ONE || dx > 2 * FX_ONE || dz < -2 * FX_ONE || dz > 2 * FX_ONE ||
             dy < -2 * FX_ONE || dy > 2 * FX_ONE) continue;
-        if (has_secondary && weapon <= HALO_W_ASSAULT_RIFLE && bot_has_ammo(a, slot)) continue;
+        if (has_secondary && rank <= cur_rank) continue;
         if (fx_dist3d(dx, dy, dz) >= 3 * FX_ONE / 2) continue;
         cmd->buttons |= CMD_RELOAD;
         return;
@@ -673,6 +729,22 @@ void bot_think(int index, actor_cmd *cmd)
             if (!(cmd->buttons & CMD_RELOAD)) cmd->buttons = CMD_SWAP;
             return;
         }
+        if (!a->cool && !a->reload && !a->swap && !a->melee &&
+            !(cmd->buttons & CMD_RELOAD) && bot_has_ammo(a, slot ^ 1)) {
+            int alt = a->weapon[slot ^ 1];
+            fx d2 = fx_dist2d(o->x - a->x, o->z - a->z);
+            int cur_r = bot_weapon_rank(id);
+            int alt_r = bot_weapon_rank(alt);
+            int alt_close_ok = (alt != HALO_W_ROCKET_LAUNCHER && alt != HALO_W_FUEL_ROD) || d2 > 5 * FX_ONE;
+            int alt_far_ok = (alt != HALO_W_SHOTGUN && alt != HALO_W_FLAMETHROWER) || d2 < 12 * FX_ONE;
+
+            if ((alt_r > cur_r && alt_close_ok && alt_far_ok) ||
+                (id == HALO_W_PISTOL && alt == HALO_W_ASSAULT_RIFLE &&
+                 ((d2 < 14 * FX_ONE && (index & 1)) || d2 < 8 * FX_ONE))) {
+                cmd->buttons = CMD_SWAP;
+                return;
+            }
+        }
         err = halo_aim_error[game.setup.difficulty & 3u];
 #endif
         int32_t jitter = (int32_t)(game_rand() % (uint32_t)(err * 2 + 1)) - err;
@@ -711,7 +783,10 @@ void bot_think(int index, actor_cmd *cmd)
         }
         cmd->forward = dist > effective_range ? 1 : (dist < 4 * FX_ONE && w->splash ? -1 : 0);
         if (dist > effective_range * 2) cmd->strafe = 0;
-        if (game.setup.rule == RULE_SLAYER && !w->splash && dist < 2 * FX_ONE && dist > MELEE_REACH &&
+        if (o->vehicle >= 0) {
+            fx veh_keep = vehicles[game.vehicles[o->vehicle].kind].radius + 5 * FX_ONE;
+            if (dist < veh_keep) cmd->forward = -1;
+        } else if (game.setup.rule == RULE_SLAYER && !w->splash && dist < 2 * FX_ONE && dist > MELEE_REACH &&
             nav_height_distance(o->y - a->y) < FX_ONE) {
             cmd->forward = 1;
             cmd->strafe = 0;
@@ -747,7 +822,7 @@ void bot_think(int index, actor_cmd *cmd)
                     los_clear = a->los != 0;
                 }
             }
-            if (dist < MELEE_REACH && off > -64 && off < 64 && !a->melee &&
+            if (o->vehicle < 0 && dist < MELEE_REACH && off > -64 && off < 64 && !a->melee &&
                 nav_height_distance(o->y - a->y) < FX_ONE && !(a->last_buttons & CMD_MELEE)) {
                 cmd->buttons |= CMD_MELEE;
             } else if (id >= 0 && !a->reload && !a->clip[slot] && a->reserve[slot]) {

@@ -271,41 +271,75 @@ static void collision_load_impact_materials(void)
         materials + bytes == (const uint8_t *)arena.grid_index ? materials : 0;
 }
 
-/* The same near-first clipping as segment, with the separating plane carried
- * back only along the winning branch. A hit at this interval's start has
- * no local plane; the caller's far crossing supplies it. */
+/* Iterative near-first BSP clipping carrying the separating plane back along
+ * the winning branch (eliminates per-plane recursion overhead on Shotgun bursts). */
+typedef struct {
+    int node;
+    int split_plane;
+    fx from[3], to[3], lo, hi;
+} impact_frame;
+
 static int segment_impact(const void *nodes, const fx *planes, unsigned count, int packed,
-                          int node, const fx from[3], const fx to[3], fx lo, fx hi, fx *hit)
+                          int node, const fx from_in[3], const fx to_in[3], fx lo, fx hi, fx *hit)
 {
-    while (collision_branch(node, count, packed)) {
-        halo_node n = collision_node_at(nodes, node, packed);
-        const fx *p = planes + n.plane * 4;
-        fx a = plane_distance(p, from), b = plane_distance(p, to);
+    impact_frame stack[40];
+    int sp = 0;
+    int split_plane = -1;
+    fx from[3] = {from_in[0], from_in[1], from_in[2]};
+    fx to[3] = {to_in[0], to_in[1], to_in[2]};
 
-        if (a >= 0 && b >= 0) {
-            node = n.front;
-        } else if (a < 0 && b < 0) {
-            node = n.back;
-        } else {
-            fx fraction = segment_fraction(a, b);
-            fx at = lo + FX_MUL(hi - lo, fraction);
-            fx middle[3];
-            int first = a >= 0 ? n.front : n.back;
-            int second = a >= 0 ? n.back : n.front;
-            int found;
+    for (;;) {
+        while (collision_branch(node, count, packed)) {
+            halo_node n = collision_node_at(nodes, node, packed);
+            const fx *p = planes + n.plane * 4;
+            fx a = plane_distance(p, from), b = plane_distance(p, to);
 
-            middle[0] = from[0] + FX_MUL(to[0] - from[0], fraction);
-            middle[1] = from[1] + FX_MUL(to[1] - from[1], fraction);
-            middle[2] = from[2] + FX_MUL(to[2] - from[2], fraction);
-            found = segment_impact(nodes, planes, count, packed, first, from, middle, lo, at, hit);
-            if (found) return found;
-            found = segment_impact(nodes, planes, count, packed, second, middle, to, at, hi, hit);
-            return found == 1 ? n.plane + 2 : found;
+            if (a >= 0 && b >= 0) {
+                node = n.front;
+            } else if (a < 0 && b < 0) {
+                node = n.back;
+            } else {
+                fx fraction = segment_fraction(a, b);
+                fx at = lo + FX_MUL(hi - lo, fraction);
+                fx middle[3];
+                int first = a >= 0 ? n.front : n.back;
+                int second = a >= 0 ? n.back : n.front;
+
+                middle[0] = from[0] + FX_MUL(to[0] - from[0], fraction);
+                middle[1] = from[1] + FX_MUL(to[1] - from[1], fraction);
+                middle[2] = from[2] + FX_MUL(to[2] - from[2], fraction);
+                if (sp < 40) {
+                    impact_frame *f = &stack[sp++];
+                    f->node = second;
+                    f->split_plane = (int)n.plane;
+                    f->from[0] = middle[0]; f->from[1] = middle[1]; f->from[2] = middle[2];
+                    f->to[0] = to[0]; f->to[1] = to[1]; f->to[2] = to[2];
+                    f->lo = at; f->hi = hi;
+                    to[0] = middle[0]; to[1] = middle[1]; to[2] = middle[2];
+                    hi = at;
+                    node = first;
+                } else {
+                    int found = segment_impact(nodes, planes, count, packed, first, from, middle, lo, at, hit);
+                    if (found) return found == 1 && split_plane >= 0 ? split_plane + 2 : found;
+                    found = segment_impact(nodes, planes, count, packed, second, middle, to, at, hi, hit);
+                    return found == 1 ? (int)n.plane + 2 : found;
+                }
+            }
+        }
+        if (collision_solid_leaf(node, packed)) {
+            *hit = lo;
+            return split_plane >= 0 ? split_plane + 2 : 1;
+        }
+        if (sp == 0) return 0;
+        {
+            const impact_frame *f = &stack[--sp];
+            node = f->node;
+            split_plane = f->split_plane;
+            from[0] = f->from[0]; from[1] = f->from[1]; from[2] = f->from[2];
+            to[0] = f->to[0]; to[1] = f->to[1]; to[2] = f->to[2];
+            lo = f->lo; hi = f->hi;
         }
     }
-    if (!collision_solid_leaf(node, packed)) return 0;
-    *hit = lo;
-    return 1;
 }
 
 /* Returns -1 for a clear ray, zero for a hit without an exact material. */

@@ -899,6 +899,9 @@ static int32_t wide_crossing(int64_t a, int64_t b)
     uint64_t numerator = a < 0 ? -a : a;
     uint64_t denominator = a < b ? b - a : a - b;
 
+    if (denominator >= 0x80000000ULL) { denominator >>= 16; numerator >>= 16; }
+    if (denominator >= 0x800000ULL)   { denominator >>= 8;  numerator >>= 8;  }
+    if (denominator >= 0x80000ULL)    { denominator >>= 4;  numerator >>= 4;  }
     while (denominator >= 0x8000) {
         denominator >>= 1;
         numerator >>= 1;
@@ -2302,6 +2305,7 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
     int use_shield_fx = !glow && fx_mode >= VBE_BB_FX_SHIELD_HIT && fx_mode <= VBE_BB_FX_OVERSHIELD;
     int32_t rim_cols = world_shift == 0 ? 2 : 1;
     int32_t wipe_y0 = 0, wipe_y1 = 0;
+    uint32_t inv_vstep;
 
     if (use_shield_fx && fx_mode == VBE_BB_FX_SHIELD_RECHARGE) {
         int32_t wipe_center = base - ((hpx * (int32_t)fx_param) >> 5);
@@ -2319,6 +2323,8 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
     right_col = c1;
     ustep = ((int32_t)sprite->w << 8) / (c1 - c0);
     vstep = ((int32_t)sprite->h << 8) / hpx;
+    if (vstep < 1) vstep = 1;
+    inv_vstep = ((1u << 24) + (uint32_t)vstep - 1u) / (uint32_t)vstep;
     u = 0;
     if (c0 < 0) {
         u = -c0 * ustep;
@@ -2355,8 +2361,8 @@ static void draw_billboard_layer(const vbe_billboard *b, const vbe_sprite *sprit
         while (run[1] != 0) {
             int32_t top = run[0];
             int32_t len = run[1];
-            int32_t ya_orig = base - hpx + ((top << 8) / vstep);
-            int32_t yb_orig = base - hpx + (((top + len) << 8) / vstep);
+            int32_t ya_orig = base - hpx + (int32_t)(((uint32_t)top * inv_vstep) >> 16);
+            int32_t yb_orig = base - hpx + (int32_t)(((uint32_t)(top + len) * inv_vstep) >> 16);
             int32_t ya, yb;
 
             if (ya_orig >= clip_after) break;

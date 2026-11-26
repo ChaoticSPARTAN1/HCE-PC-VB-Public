@@ -48,10 +48,15 @@ _start:
 	.section .vbvectors, "ax"
 	.weak	_plat_music_interrupt
 	.weak	_plat_pad_interrupt
-	.fill	0x10
-	jr	_plat_music_interrupt
-	.fill	0x2C
-	jr	_plat_pad_interrupt
+	reti				/* 0xFE00: INTKEY */
+	.fill	0x0E
+	jr	_plat_music_interrupt	/* 0xFE10: INTTIM */
+	.fill	0x0C
+	reti				/* 0xFE20: INTPAK */
+	.fill	0x0E
+	reti				/* 0xFE30: INTCOM */
+	.fill	0x0E
+	jr	_plat_pad_interrupt	/* 0xFE40: INTVPU */
 	.fill	0x1AC
 	movhi	hi(_start), r0, r1	/* reset vector at 0xFFFFFFF0 */
 	movea	lo(_start), r1, r1

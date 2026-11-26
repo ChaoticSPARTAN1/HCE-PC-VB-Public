@@ -669,8 +669,8 @@ static void visor_tracker(uint32_t *fb, const actor *me, int x, int y)
             if (!c->kind) continue;
             if (age && c->kind == trail[cursor][i].kind &&
                 c->x == trail[cursor][i].x && c->z == trail[cursor][i].z) continue;
-            dx = (c->x * cy - c->z * sy) * 13 / (127 * FX_ONE);
-            dy = (c->x * sy + c->z * cy) * 13 / (127 * FX_ONE);
+            dx = ((c->x * cy - c->z * sy) * 13) >> 23;
+            dy = ((c->x * sy + c->z * cy) * 13) >> 23;
             if (!age) {
                 visor_draw(fb, x + 14 + dx, y + 14 - dy,
                            c->kind == 1 ? &visor_blip_friend : &visor_blip_enemy);
@@ -1232,15 +1232,19 @@ static void draw_fp_weapon_fx(uint32_t *fb, const actor *me, int weapon, int dx,
         int r = (rad * (decay > 3 ? 3 : decay)) / 3;
         int k;
 
+        int r23, r34;
+
         if (r < 4) r = 4;
+        r23 = (r * 2) / 3;
+        r34 = (r * 3) >> 2;
         /* Bright starburst rays along 8 directions with subtle dark base accent for bright walls. */
         for (k = -r; k <= r; ++k) {
             int ak = k < 0 ? -k : k;
-            int diag = (k * 7) / 10;
-            uint32_t sh = ak <= (r * 2) / 3 ? 3 : 2;
+            int diag = (k * 45) >> 6;
+            uint32_t sh = ak <= r23 ? 3 : 2;
             hud_put_px(fb, mx + k, my, sh);
             hud_put_px(fb, mx, my + k, sh);
-            if (ak <= (r * 3) / 4) {
+            if (ak <= r34) {
                 hud_put_px(fb, mx + diag, my + diag, sh);
                 hud_put_px(fb, mx + diag, my - diag, sh);
             }
@@ -1257,14 +1261,16 @@ static void draw_fp_weapon_fx(uint32_t *fb, const actor *me, int weapon, int dx,
     if (weapon == HALO_W_PLASMA_PISTOL && me->charge >= 4 && !me->reload && !me->melee) {
         int ch = me->charge > HALO_PP_CHARGE ? HALO_PP_CHARGE : (int)me->charge;
         int r = 3 + (ch * 7) / HALO_PP_CHARGE + ((ch >= HALO_PP_CHARGE && (tick & 1u)) ? 2 : 0);
+        int r2 = r * r;
+        int core2 = r2 / 3;
         int x, y;
 
         for (y = -r; y <= r; ++y) {
             for (x = -r; x <= r; ++x) {
                 int d2 = x * x + y * y;
-                if (d2 <= r * r) {
+                if (d2 <= r2) {
                     uint8_t n = halo_shield_noise[((unsigned)(x + 16) * 3u + (unsigned)(y + 16) * 5u + tick * 7u) & 63u];
-                    if (d2 <= (r * r) / 3) hud_put_px(fb, mx + x, my + y, 3);
+                    if (d2 <= core2) hud_put_px(fb, mx + x, my + y, 3);
                     else if (n >= 2) hud_put_px(fb, mx + x, my + y, 3);
                     else if (n == 1) hud_put_px(fb, mx + x, my + y, 2);
                 }
@@ -1296,6 +1302,8 @@ static void draw_fp_weapon_fx(uint32_t *fb, const actor *me, int weapon, int dx,
             int px = mx - 8 + ((p * 9) % 24) + ((phase & 4) ? 2 : -1);
             int py = my - 2 - phase - (p & 3) * 2;
             int pr = phase < 10 ? 5 : (phase < 22 ? 4 : 3);
+            int pr2 = pr * pr;
+            int pr2_half = pr2 >> 1;
             int ux, uy;
 
             if (vent < 8 && phase > 16) continue;
@@ -1303,10 +1311,10 @@ static void draw_fp_weapon_fx(uint32_t *fb, const actor *me, int weapon, int dx,
                 for (ux = -pr; ux <= pr; ++ux) {
                     int d2 = ux * ux + uy * uy;
                     uint8_t n;
-                    if (d2 > pr * pr) continue;
+                    if (d2 > pr2) continue;
                     n = halo_shield_noise[((unsigned)(ux + px) * 3u + (unsigned)(uy + py) * 5u + tick * 7u) & 63u];
                     if (n < 2) continue;
-                    if (phase < 12 && d2 <= (pr * pr) / 2) hud_put_px(fb, px + ux, py + uy, 3);
+                    if (phase < 12 && d2 <= pr2_half) hud_put_px(fb, px + ux, py + uy, 3);
                     else hud_put_px(fb, px + ux, py + uy, n == 3 ? 2 : 1);
                 }
             }

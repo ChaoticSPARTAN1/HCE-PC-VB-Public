@@ -1149,6 +1149,66 @@ static void vehicle_contact(int index, const vehicle *v, const vehicle_def *d, c
             sim_damage(i, driver, HALO_VEHICLE_CONTACT_DAMAGE, HALO_VEHICLE_CONTACT_SHIELD_PCT);
     }
 }
+/* Solid vehicle hull separation: prevent on-foot actors from walking into or
+ * standing inside a vehicle's 3P hull/sprite while preserving splatter contact. */
+static void vehicle_push_actors(int index, const vehicle *v, const vehicle_def *d)
+{
+    const fx height = v->kind == HALO_V_SCORPION ? HALO_SCORPION_HEIGHT : VEHICLE_H;
+    const fx min_r = d->radius + ACTOR_RADIUS + 4096;
+    int occupied = 0;
+
+    if (!v->alive) return;
+    for (int s = 0; s < d->seats; ++s) {
+        if (v->seat[s] != NO_ACTOR) { occupied = 1; break; }
+    }
+    if (!occupied) return;
+    for (int i = 0; i < MAX_ACTORS; ++i) {
+        actor *a = &game.actors[i];
+        fx dx, dz, dist, nx, nz;
+
+        if (!a->alive || a->vehicle >= 0 ||
+            (a->vehicle_exit_protect && a->last_vehicle == index))
+            continue;
+        if (a->y >= v->y + height || a->y + ACTOR_HEIGHT <= v->y)
+            continue;
+        dx = a->x - v->x;
+        dz = a->z - v->z;
+        if (dx <= -min_r || dx >= min_r || dz <= -min_r || dz >= min_r)
+            continue;
+        dist = fx_dist2d(dx, dz);
+        if (dist >= min_r) continue;
+        if (dist < 1024) {
+            int yaw = (v->yaw16 >> 4) - 256;
+            dx = vbe_sin_q16(yaw);
+            dz = vbe_sin_q16(yaw + 256);
+            dist = FX_ONE;
+        }
+        {
+            int32_t d8 = dist >> 8;
+            int32_t m8 = min_r >> 8;
+
+            if (d8 <= 0) continue;
+            nx = v->x + (((dx >> 8) * m8 / d8) << 8);
+            nz = v->z + (((dz >> 8) * m8 / d8) << 8);
+            if (!world_blocked(nx, a->y, nz, ACTOR_RADIUS, ACTOR_HEIGHT)) {
+                a->x = nx;
+                a->z = nz;
+            } else {
+                /* If pinned against a wall, slide tangentially around the hull. */
+                fx tx = v->x + (((-dz >> 8) * m8 / d8) << 8);
+                fx tz = v->z + (((dx >> 8) * m8 / d8) << 8);
+                if (!world_blocked(tx, a->y, tz, ACTOR_RADIUS, ACTOR_HEIGHT)) {
+                    a->x = tx;
+                    a->z = tz;
+                }
+            }
+            if (FX_MUL(a->vx, dx) + FX_MUL(a->vz, dz) < 0) {
+                a->vx = 0;
+                a->vz = 0;
+            }
+        }
+    }
+}
 #endif
 
 void vehicle_tick(const actor_cmd *cmds)
@@ -1297,6 +1357,7 @@ void vehicle_tick(const actor_cmd *cmds)
                  (cmds[gunner].buttons & CMD_FIRE))
             rocket_hog_shot(v, gunner);
         vehicle_contact(i, v, d, before);
+        vehicle_push_actors(i, v, d);
 #endif
     }
 }

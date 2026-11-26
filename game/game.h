@@ -198,6 +198,7 @@ typedef struct {
     uint8_t visor_flash_ticks, visor_flash_kind;
     uint8_t shotgun_pump_pending;
     uint8_t fire_buffer, turn_hold;
+    uint8_t coyote_ticks, jump_buffer;
 #endif
     fx      last_x, last_z;
 } actor;
@@ -274,6 +275,7 @@ typedef struct {
 #define EFFECT_FLAG_BLOOD       2u
 #define EFFECT_FLAG_SHIELD      4u
 #define EFFECT_FLAG_SMALL_DECAL 8u
+#define EFFECT_FLAG_HIDE_FP     16u
 
 #define MAX_TRACERS 12
 enum {

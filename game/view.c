@@ -281,14 +281,14 @@ static void actor_legs(vbe_billboard *board, const actor *a, unsigned weapon, un
 #endif
 #endif
 
-static void add_actor(const actor *a, const vbe_camera *cam)
+static void add_actor(const actor *a, const actor *me, const vbe_camera *cam)
 {
 #ifdef HALO_IMPORT
     /* The 96px source cells put a standing actor's feet at y=80, and a
      * falling actor's anchor at y=64. Keep both across every weapon and pose. */
     const fx size = ACTOR_HEIGHT * 96 / 46;
     static const uint8_t allied[4] = {0, 1, 2, 2};
-    const uint8_t *remap = a->team ? remap_bright : allied;
+    const uint8_t *remap = game_allies(a, me) ? allied : remap_bright;
     const vbe_sprite *sprite;
     vbe_billboard *board;
     int weapon, facing, pose, pending_shot;
@@ -436,7 +436,7 @@ static void add_actor(const actor *a, const vbe_camera *cam)
     }
 #else
     int flip, view, pose;
-    const uint8_t *remap = a->team ? remap_dim : remap_bright;
+    const uint8_t *remap = game_allies(a, me) ? remap_dim : remap_bright;
 
     if (a->team >= 2) {
         return;
@@ -730,6 +730,7 @@ static void add_effects(const actor *me, int player, const vbe_camera *cam)
 
             if (!anim->count) continue;
             if (!view_point_in_frustum(cam, e->x, e->y, e->z, FX_ONE * 3 / 2)) continue;
+            if (in_fp && e->owner == player && (e->flags & EFFECT_FLAG_HIDE_FP)) continue;
             if (is_shield || is_blood) {
                 if (in_fp && e->owner == player) continue;
                 if (world_ray(cam_pos, epos, &hit) && hit < FX_ONE - 2048) continue;
@@ -893,7 +894,7 @@ static void build_list(const actor *me, int player, const vbe_camera *cam)
         halo_actor_frames[i] = UINT16_MAX;
 #endif
         if (i != player) {
-            add_actor(&game.actors[i], cam);
+            add_actor(&game.actors[i], me, cam);
         }
     }
 #ifdef HALO_IMPORT

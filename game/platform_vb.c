@@ -186,7 +186,7 @@ void plat_init(void)
     volatile uint32_t *fb;
 
     /* A peer can clock the cable before this console opens its link lobby. */
-    hw[HW_CCSR] = 0x8A;
+    hw[HW_CCSR] = 0xAA;
     hw[HW_CCR] = 0x80;
     vip[VIP_INTENB] = 0;
     vip[VIP_INTCLR] = 0xFFFF;
@@ -368,7 +368,7 @@ int plat_pad_next(uint32_t *pad)
 
 uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback)
 {
-    uint16_t read;
+    uint16_t read, rising = 0;
 
     if (!pad_latch_on) return fallback;
     read = pad_read;
@@ -377,10 +377,11 @@ uint32_t plat_pad_tick(uint32_t clock, uint32_t fallback)
         uint16_t age = (uint16_t)(clock - event->clock);
 
         if (age >= PAD_CLOCK_HALF_RANGE) break;
+        /* Preserve a momentary pulse that both rose and fell inside this tick. */
+        if (age < 400u && (rising & ~event->keys)) break;
+        rising |= (uint16_t)(event->keys & ~pad_replayed);
         pad_replayed = event->keys;
         pad_read = ++read;
-        /* A complete pulse between ticks still reaches one command. */
-        if (age < PAD_CLOCK_BACKLOG) break;
     }
     return pad_replayed;
 }
@@ -446,7 +447,8 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
     if (!active) return;
     if (active & AUDIO_BIT_MUSIC) {
         unsigned index = halo_music_position;
-        vsu[0x444] = pcm_level(halo_menu_pcm, index) * 0x11;
+        unsigned level = pcm_level(halo_menu_pcm, index);
+        vsu[0x444] = (level << 4) | level;
         ++halo_music_samples;
         ++index;
         halo_music_position = index == HALO_MUSIC_END ? HALO_MUSIC_LOOP : index;
@@ -454,7 +456,7 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
         unsigned index = halo_feedback_samples;
         unsigned level = pcm_level(feedback_pcm, index);
 
-        vsu[0x444] = level * 0x11;
+        vsu[0x444] = (level << 4) | level;
         if (level != 8) ++halo_feedback_signal;
         halo_feedback_samples = ++index;
         if (index == feedback_size) {
@@ -467,7 +469,7 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
         unsigned index = halo_effect_samples;
         unsigned level = pcm_level(effect_pcm, index);
 
-        vsu[0x404] = level * 0x11;
+        vsu[0x404] = (level << 4) | level;
         if (level != 8) ++halo_effect_signal;
         ++index;
         if (index == effect_size) {
@@ -494,15 +496,16 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
             unsigned gain = flame_gain;
 
             if (gain != 16) level = pcm_gain(level, gain);
-            vsu[0x484] = level * 0x11;
+            vsu[0x484] = (level << 4) | level;
             if (level != 8) ++halo_flame_signal;
             halo_flame_samples = index + 1 == flame_size ? 0 : index + 1;
         }
     }
     if (active & AUDIO_BIT_ENGINE) {
         unsigned cursor = engine_cursor;
+        unsigned level = pcm_level(engine_pcm, cursor >> 8);
 
-        vsu[0x4c4] = pcm_level(engine_pcm, cursor >> 8) * 0x11;
+        vsu[0x4c4] = (level << 4) | level;
         cursor += engine_pitch;
         engine_cursor = cursor >= engine_limit ? cursor - engine_limit : cursor;
     }
@@ -521,24 +524,27 @@ __attribute__((interrupt_handler)) void plat_music_interrupt(void)
 
 static void set_sample_timer(int on)
 {
-    uint32_t now;
+    uint32_t psw, now;
 
     if (on == sample_timer) return;
+    psw = audio_irq_save();
     now = plat_ticks();
     hw[HW_TCR] = 0;
     hw[HW_TCR] = 4;
-    sample_timer = on;
     clock_bias = now;
+    clock_samples = 0;
     if (on) {
-        clock_samples = 0;
         hw[HW_TLR] = 1; /* One countdown tick and one reload tick at 100 us each. */
         hw[HW_THR] = 0;
-        __asm__ volatile("ldsr r0, psw" ::: "cc", "memory");
+        sample_timer = 1;
         hw[HW_TCR] = 9;
+        __asm__ volatile("ldsr r0, psw" ::: "cc", "memory");
     } else {
         hw[HW_TLR] = 0xFF;
         hw[HW_THR] = 0xFF;
+        sample_timer = 0;
         hw[HW_TCR] = 1;
+        audio_irq_restore(psw);
     }
 }
 
@@ -818,9 +824,21 @@ void plat_link_reset(void)
 {
     uint32_t start = plat_ticks();
 
-    hw[HW_CCSR] = 0x8A; /* Disable AUX interrupts and release the ready line. */
-    hw[HW_CCR] = 0x80;  /* Drain a pending external-clock transfer. */
-    while ((hw[HW_CCR] & 2) && link_elapsed(start) < 20) {}
+    /* Release COMCNT and inhibit COMCNT IRQ (both bit 7 and bit 5). */
+    hw[HW_CCSR] = 0xAA;
+    if (link_armed) {
+        /* Keep external clock while letting any in-flight host-clocked byte finish. */
+        hw[HW_CCR] = 0x90;
+        while ((hw[HW_CCR] & 2) && link_elapsed(start) < 4) {}
+    }
+    if (hw[HW_CCR] & 2) {
+        /* No host clocking: drain the local shift register cleanly. */
+        start = plat_ticks();
+        hw[HW_CCR] = 0x80;
+        while ((hw[HW_CCR] & 2) && link_elapsed(start) < 20) {}
+    } else {
+        hw[HW_CCR] = 0x80;
+    }
     link_armed = 0;
     link_released = plat_ticks();
 }
@@ -843,12 +861,13 @@ int plat_link_exchange(uint8_t out, uint8_t *in, int host, unsigned wait_ticks)
         *in = hw[HW_CDRR];
     } else {
         if (!link_armed) {
-            /* Leave the line high long enough for the host to see the previous
-             * byte complete before advertising readiness for the next one. */
-            while (link_elapsed(link_released) < 5) {}
+            /* Leave COMCNT high long enough (~60 us) for the host to observe
+             * completion without stalling 600 us/byte under the 5 kHz audio timer. */
+            volatile int spin;
+            for (spin = 0; spin < 160; ++spin) {}
             hw[HW_CDTR] = out;
             hw[HW_CCR] = 0x94; /* Arm with the guest's external clock. */
-            hw[HW_CCSR] = 0x88;
+            hw[HW_CCSR] = 0xA8;
             link_armed = 1;
         }
         start = plat_ticks();
@@ -856,7 +875,7 @@ int plat_link_exchange(uint8_t out, uint8_t *in, int host, unsigned wait_ticks)
             if (link_elapsed(start) >= wait_ticks) return 0;
         }
         *in = hw[HW_CDRR];
-        hw[HW_CCSR] = 0x8A;
+        hw[HW_CCSR] = 0xAA;
         link_released = plat_ticks();
         link_armed = 0;
     }
