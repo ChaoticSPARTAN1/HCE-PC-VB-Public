@@ -1,0 +1,199 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1090" width="1600" height="1090">
+<defs>
+<pattern id="scan" width="8" height="4" patternUnits="userSpaceOnUse"><line x1="0" y1="0" x2="8" y2="0" stroke="#0e0709" stroke-width="1"/></pattern>
+</defs>
+<rect width="1600" height="1090" fill="#0a0608"/>
+<rect width="1600" height="1090" fill="url(#scan)"/>
+<rect x="28" y="20" width="1544" height="88" rx="14" ry="14" fill="#140b0d" stroke="#d2202a" stroke-width="2"/>
+<text x="56.0" y="48.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#ff2a30" text-anchor="start" dominant-baseline="central">HCE+PC_VB</text>
+<text x="255.0" y="48.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="34" font-weight="700" fill="#f6ecec" text-anchor="start" dominant-baseline="central">VIRTUAL BOY CONTROL SCHEME</text>
+<text x="56.0" y="84.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Native Dual-D-Pad FPS Controls  •  Stagger-Safe Melee Chord  •  8-Way Quick Wheel  •  Vehicles &amp; System Link</text>
+<rect x="1348" y="36" width="204" height="56" rx="10" ry="10" fill="#2a0c10" stroke="#ff2a30" stroke-width="2"/>
+<text x="1450.0" y="54.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">25 Hz SIM • 50 Hz VIP</text>
+<text x="1450.0" y="76.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">DUAL D-PAD + LINK</text>
+<rect x="28" y="124" width="1544" height="548" rx="16" ry="16" fill="#140b0d" stroke="#6e161c" stroke-width="2"/>
+<rect x="545" y="230" width="120" height="48" rx="14" ry="14" fill="#41161a" stroke="#ff2a30" stroke-width="3"/>
+<text x="605.0" y="254.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">L TRIGGER</text>
+<rect x="935" y="230" width="120" height="48" rx="14" ry="14" fill="#41161a" stroke="#ff2a30" stroke-width="3"/>
+<text x="995.0" y="254.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">R TRIGGER</text>
+<polygon points="515,304 650,272 682,484 612,574 534,558 498,421" fill="#201c1e" stroke="#443a3e" stroke-width="2" stroke-linejoin="round"/>
+<polygon points="1085,304 950,272 918,484 988,574 1066,558 1102,421" fill="#201c1e" stroke="#443a3e" stroke-width="2" stroke-linejoin="round"/>
+<ellipse cx="579" cy="548" rx="49" ry="44" fill="#201c1e" stroke="#443a3e" stroke-width="2"/>
+<ellipse cx="1021" cy="548" rx="49" ry="44" fill="#201c1e" stroke="#443a3e" stroke-width="2"/>
+<rect x="514" y="274" width="572" height="184" rx="68" ry="68" fill="#302a2d" stroke="#443a3e" stroke-width="3"/>
+<rect x="706" y="294" width="188" height="144" rx="20" ry="20" fill="#1c1618" stroke="#5c2a2e" stroke-width="2"/>
+<text x="800.0" y="326.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#ff2a30" text-anchor="middle" dominant-baseline="central">VIRTUAL BOY</text>
+<text x="800.0" y="350.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#bca2a4" text-anchor="middle" dominant-baseline="central">CONTROLLER</text>
+<rect x="784" y="258" width="32" height="22" rx="4" ry="4" fill="#282426" stroke="#443a3e" stroke-width="2"/>
+<circle cx="592.0" cy="370.0" r="56" fill="#1a1618" stroke="#552c30" stroke-width="2"/>
+<rect x="575" y="326" width="34" height="88" rx="6" ry="6" fill="#161214" stroke="#eb5a60" stroke-width="2"/>
+<rect x="548" y="353" width="88" height="34" rx="6" ry="6" fill="#161214" stroke="#eb5a60" stroke-width="2"/>
+<rect x="577" y="355" width="30" height="30" fill="#161214"/>
+<circle cx="592.0" cy="370.0" r="9" fill="#281a1c" stroke="#96242a" stroke-width="1.5"/>
+<text x="592.0" y="302.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">LEFT D-PAD</text>
+<circle cx="1008.0" cy="370.0" r="56" fill="#1a1618" stroke="#552c30" stroke-width="2"/>
+<rect x="991" y="326" width="34" height="88" rx="6" ry="6" fill="#161214" stroke="#eb5a60" stroke-width="2"/>
+<rect x="964" y="353" width="88" height="34" rx="6" ry="6" fill="#161214" stroke="#eb5a60" stroke-width="2"/>
+<rect x="993" y="355" width="30" height="30" fill="#161214"/>
+<circle cx="1008.0" cy="370.0" r="9" fill="#281a1c" stroke="#96242a" stroke-width="1.5"/>
+<text x="1008.0" y="302.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">RIGHT D-PAD</text>
+<rect x="638" y="449" width="56" height="26" rx="12" ry="12" fill="#381216" stroke="#ff2a30" stroke-width="2"/>
+<text x="666.0" y="462.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">SELECT</text>
+<rect x="594" y="491" width="56" height="26" rx="12" ry="12" fill="#381216" stroke="#ff2a30" stroke-width="2"/>
+<text x="622.0" y="504.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">START</text>
+<circle cx="934.0" cy="498.0" r="22" fill="#4c1218" stroke="#ff2a30" stroke-width="3"/>
+<text x="934.0" y="498.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">B</text>
+<circle cx="990.0" cy="464.0" r="22" fill="#4c1218" stroke="#ff2a30" stroke-width="3"/>
+<text x="990.0" y="464.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">A</text>
+<line x1="950.0" y1="512.0" x2="998.0" y2="488.0" stroke="#ff2a30" stroke-width="3" stroke-linecap="round"/>
+<rect x="938" y="530" width="86" height="28" rx="8" ry="8" fill="#8c141c" stroke="#ff2a30" stroke-width="2"/>
+<text x="981.0" y="544.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">A + B</text>
+<rect x="52" y="144" width="378" height="88" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="54" y="152" width="5" height="72" rx="2" fill="#ff2a30"/>
+<text x="70.0" y="166.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">L TRIGGER  —  GRENADE</text>
+<text x="70.0" y="190.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Throw Frag or Plasma Sticky (even mid-cooldown)</text>
+<text x="70.0" y="211.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• Vehicle: Scorpion Coax MG / Banshee Fuel Rod</text>
+<line x1="430.0" y1="188.0" x2="520.0" y2="188.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="520.0" y1="188.0" x2="545.0" y2="254.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="545.0" cy="254.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="52" y="250" width="378" height="108" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="54" y="258" width="5" height="92" rx="2" fill="#ff2a30"/>
+<text x="70.0" y="272.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">LEFT D-PAD  —  MOVE &amp; STRAFE</text>
+<text x="70.0" y="296.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Up / Down: Walk Forward &amp; Back</text>
+<text x="70.0" y="317.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Left / Right: Strafe Left &amp; Right</text>
+<text x="70.0" y="338.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• Hold SELECT + D-Pad: Pick Quick Wheel wedge</text>
+<line x1="430.0" y1="304.0" x2="508.0" y2="304.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="508.0" y1="304.0" x2="536.0" y2="370.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="536.0" cy="370.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="52" y="376" width="378" height="126" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="54" y="384" width="5" height="110" rx="2" fill="#ff2a30"/>
+<text x="70.0" y="398.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">SELECT  —  SWAP / QUICK WHEEL</text>
+<text x="70.0" y="422.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Tap: Swap Weapon or Vehicle Seat (even moving!)</text>
+<text x="70.0" y="443.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Hold: Open 8-Way Tactical Quick Wheel</text>
+<text x="70.0" y="464.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• Zoom, Grenade Type, Flashlight, Crouch,</text>
+<text x="70.0" y="485.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">  Scoreboard, Reload, Melee, Pause / Sandbox</text>
+<line x1="430.0" y1="448.0" x2="566.0" y2="448.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="566.0" y1="448.0" x2="638.0" y2="462.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="638.0" cy="462.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="52" y="520" width="378" height="124" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="54" y="528" width="5" height="108" rx="2" fill="#ff2a30"/>
+<text x="70.0" y="542.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">START  —  PAUSE MENU</text>
+<text x="70.0" y="566.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Pause match, adjust Sensitivity / Inversion /</text>
+<text x="70.0" y="587.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Resolution, or Leave Match</text>
+<text x="70.0" y="608.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• System Link: Synchronized 2-console Pause</text>
+<line x1="430.0" y1="576.0" x2="590.0" y2="576.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="590.0" y1="576.0" x2="594.0" y2="504.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="594.0" cy="504.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="1170" y="144" width="378" height="90" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="1172" y="152" width="5" height="74" rx="2" fill="#ff2a30"/>
+<text x="1188.0" y="166.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">R TRIGGER  —  SHOOT / FIRE</text>
+<text x="1188.0" y="190.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Primary Fire (hold to charge Plasma Pistol)</text>
+<text x="1188.0" y="211.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• 3-tick semi-auto trigger buffer; Vehicle Main Gun</text>
+<line x1="1170.0" y1="188.0" x2="1080.0" y2="188.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="1080.0" y1="188.0" x2="1055.0" y2="254.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="1055.0" cy="254.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="1170" y="248" width="378" height="110" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="1172" y="256" width="5" height="94" rx="2" fill="#ff2a30"/>
+<text x="1188.0" y="270.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">RIGHT D-PAD  —  AIM &amp; LOOK</text>
+<text x="1188.0" y="294.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Smooth 2-tick micro-aim ramp + sticky reticle</text>
+<text x="1188.0" y="315.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Works both hip-fire &amp; scoped (2x / 8x zoom)</text>
+<text x="1188.0" y="336.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• Vehicle: Aim Turret / Pitch Banshee</text>
+<line x1="1170.0" y1="304.0" x2="1092.0" y2="304.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="1092.0" y1="304.0" x2="1064.0" y2="370.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="1064.0" cy="370.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="1170" y="372" width="378" height="92" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="1172" y="380" width="5" height="76" rx="2" fill="#ff2a30"/>
+<text x="1188.0" y="394.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">A BUTTON  —  JUMP</text>
+<text x="1188.0" y="418.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Jump with 3-tick coyote time &amp; tap buffer</text>
+<text x="1188.0" y="439.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• Automatically uncrouches from Crouch toggle</text>
+<line x1="1170.0" y1="420.0" x2="1066.0" y2="420.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="1066.0" y1="420.0" x2="1012.0" y2="464.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="1012.0" cy="464.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="1170" y="478" width="378" height="88" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="1172" y="486" width="5" height="72" rx="2" fill="#ff2a30"/>
+<text x="1188.0" y="500.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">B BUTTON  —  RELOAD / USE</text>
+<text x="1188.0" y="524.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Reload (cancels zoom)  •  Pick Up Weapon</text>
+<text x="1188.0" y="545.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Board / Exit Vehicle  •  Confirm Wheel Wedge</text>
+<line x1="1170.0" y1="522.0" x2="1045.0" y2="522.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="1045.0" y1="522.0" x2="955.0" y2="502.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="955.0" cy="502.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="1170" y="580" width="378" height="78" rx="10" ry="10" fill="#1c0d10" stroke="#d2202a" stroke-width="2"/>
+<rect x="1172" y="588" width="5" height="62" rx="2" fill="#ff2a30"/>
+<text x="1188.0" y="602.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">A + B CHORD  —  MELEE ATTACK</text>
+<text x="1188.0" y="626.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Close-quarters on-foot Melee lunge</text>
+<text x="1188.0" y="647.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">• Stagger-protected (no accidental jump/reload)</text>
+<line x1="1170.0" y1="616.0" x2="1054.0" y2="616.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<line x1="1054.0" y1="616.0" x2="1024.0" y2="544.0" stroke="#eb5a60" stroke-width="2" stroke-linecap="round"/>
+<circle cx="1024.0" cy="544.0" r="5" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<rect x="28" y="690" width="832" height="376" rx="16" ry="16" fill="#140b0d" stroke="#6e161c" stroke-width="2"/>
+<text x="52.0" y="718.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#ff2a30" text-anchor="start" dominant-baseline="central">8-WAY TACTICAL QUICK WHEEL</text>
+<text x="366.0" y="719.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">(Hold SELECT + point Left D-Pad, release or press B)</text>
+<circle cx="444.0" cy="894.0" r="104" fill="#1c0c10" stroke="#d2202a" stroke-width="3"/>
+<line x1="428.7" y1="857.0" x2="404.2" y2="797.9" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="459.3" y1="857.0" x2="483.8" y2="797.9" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="481.0" y1="878.7" x2="540.1" y2="854.2" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="481.0" y1="909.3" x2="540.1" y2="933.8" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="459.3" y1="931.0" x2="483.8" y2="990.1" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="428.7" y1="931.0" x2="404.2" y2="990.1" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="407.0" y1="909.3" x2="347.9" y2="933.8" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<line x1="407.0" y1="878.7" x2="347.9" y2="854.2" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<circle cx="444.0" cy="894.0" r="40" fill="#300e12" stroke="#ff2a30" stroke-width="2"/>
+<text x="444.0" y="886.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">HOLD</text>
+<text x="444.0" y="904.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">SELECT</text>
+<circle cx="444.0" cy="804.0" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="444.0" y="824.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">U</text>
+<text x="444.0" y="751.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">ZOOM / SCOPE</text>
+<text x="444.0" y="769.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="middle" dominant-baseline="central">2x Pistol • 2x / 8x Sniper</text>
+<circle cx="507.6" cy="830.4" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="493.5" y="844.5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">UR</text>
+<text x="570.0" y="793.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="start" dominant-baseline="central">GRENADE TYPE</text>
+<text x="570.0" y="811.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Frag ↔ Plasma Sticky</text>
+<circle cx="534.0" cy="894.0" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="514.0" y="894.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">R</text>
+<text x="582.0" y="885.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="start" dominant-baseline="central">FLASHLIGHT</text>
+<text x="582.0" y="903.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Toggle Visor Light</text>
+<circle cx="507.6" cy="957.6" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="493.5" y="943.5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">DR</text>
+<text x="570.0" y="977.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="start" dominant-baseline="central">CROUCH TOGGLE</text>
+<text x="570.0" y="995.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">A cleanly uncrouches</text>
+<circle cx="444.0" cy="984.0" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="444.0" y="964.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">D</text>
+<text x="444.0" y="1019.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">SCOREBOARD</text>
+<text x="444.0" y="1037.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="middle" dominant-baseline="central">Hold to peek live scores</text>
+<circle cx="380.4" cy="957.6" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="394.5" y="943.5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">DL</text>
+<text x="318.0" y="977.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="end" dominant-baseline="central">FORCE RELOAD</text>
+<text x="318.0" y="995.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="end" dominant-baseline="central">Reload without swap/exit</text>
+<circle cx="354.0" cy="894.0" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="374.0" y="894.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">L</text>
+<text x="306.0" y="885.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="end" dominant-baseline="central">MELEE (ALT)</text>
+<text x="306.0" y="903.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="end" dominant-baseline="central">Quick wheel melee strike</text>
+<circle cx="380.4" cy="830.4" r="4" fill="#ff2a30" stroke="none" stroke-width="2"/>
+<text x="394.5" y="844.5" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="middle" dominant-baseline="central">UL</text>
+<text x="318.0" y="793.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6ecec" text-anchor="end" dominant-baseline="central">PAUSE / SANDBOX</text>
+<text x="318.0" y="811.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#bca2a4" text-anchor="end" dominant-baseline="central">Pause (Next Gun in Sandbox)</text>
+<rect x="882" y="690" width="690" height="376" rx="16" ry="16" fill="#140b0d" stroke="#6e161c" stroke-width="2"/>
+<text x="908.0" y="718.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#ff2a30" text-anchor="start" dominant-baseline="central">VEHICLE &amp; SYSTEM LINK REFERENCE</text>
+<rect x="906" y="745" width="148" height="28" rx="6" ry="6" fill="#2e1014" stroke="#d2202a" stroke-width="1.5"/>
+<text x="980.0" y="759.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">B Button</text>
+<text x="1068.0" y="759.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Board nearby vehicle  /  Exit current vehicle</text>
+<rect x="906" y="783" width="148" height="28" rx="6" ry="6" fill="#2e1014" stroke="#d2202a" stroke-width="1.5"/>
+<text x="980.0" y="797.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">SELECT (Tap)</text>
+<text x="1068.0" y="797.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Switch Seat: Driver ↔ Gunner ↔ Passenger (Warthog)</text>
+<rect x="906" y="821" width="148" height="28" rx="6" ry="6" fill="#2e1014" stroke="#d2202a" stroke-width="1.5"/>
+<text x="980.0" y="835.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">Left D-Pad</text>
+<text x="1068.0" y="835.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Drive / Steer  •  Ghost Hover  •  Banshee Thrust</text>
+<rect x="906" y="859" width="148" height="28" rx="6" ry="6" fill="#2e1014" stroke="#d2202a" stroke-width="1.5"/>
+<text x="980.0" y="873.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">Right D-Pad</text>
+<text x="1068.0" y="873.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Aim Turret (Warthog / Scorpion / Shade)  •  Banshee Pitch</text>
+<rect x="906" y="897" width="148" height="28" rx="6" ry="6" fill="#2e1014" stroke="#d2202a" stroke-width="1.5"/>
+<text x="980.0" y="911.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">R Trigger</text>
+<text x="1068.0" y="911.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Primary Gun (Chaingun / Rockets / 90mm / Plasma)</text>
+<rect x="906" y="935" width="148" height="28" rx="6" ry="6" fill="#2e1014" stroke="#d2202a" stroke-width="1.5"/>
+<text x="980.0" y="949.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#f6ecec" text-anchor="middle" dominant-baseline="central">L Trigger</text>
+<text x="1068.0" y="949.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bca2a4" text-anchor="start" dominant-baseline="central">Secondary Gun (Scorpion Coax MG / Banshee Fuel Rod)</text>
+<line x1="906.0" y1="984.0" x2="1548.0" y2="984.0" stroke="#6e161c" stroke-width="2" stroke-linecap="round"/>
+<rect x="906" y="996" width="642" height="54" rx="10" ry="10" fill="#200c10" stroke="#96242a" stroke-width="2"/>
+<text x="922.0" y="1014.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#eb5a60" text-anchor="start" dominant-baseline="central">SYSTEM LINK (2 VIRTUAL BOYS + 2 BOTS)</text>
+<text x="922.0" y="1035.0" font-family="Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#f6ecec" text-anchor="start" dominant-baseline="central">Launch the same numbered ROM on both consoles  →  Multiplayer  →  System Link  (1 Host, 1 Join).</text>
+</svg>
