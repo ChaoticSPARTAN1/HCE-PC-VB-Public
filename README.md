@@ -4,7 +4,7 @@
 
 > **Legal & Trademark Disclaimer:** This project is **not affiliated with, endorsed by, sponsored by, or associated with Halo, Halo Studios / 343 Industries, Bungie, Gearbox Software, Microsoft Corporation, or Nintendo Co., Ltd.** All trademarks and copyrighted game assets belong to their respective owners. This repository contains **zero** copyrighted retail game files, maps, art, audio, or ROMs; you must supply your own legally owned Xbox and PC retail backups to build ROMs locally.
 
-![HCE+PC_VB Virtual Boy Control Scheme](docs/controls-diagram.svg)
+![HCE+PC_VB VB Control Scheme](docs/controls-diagram.svg)
 
 HCE+PC_VB brings Halo: Combat Evolved multiplayer from Xbox and PC to the Virtual Boy. Each 4 MiB HyperFlash32 ROM pack (and the 16 MiB all-19-map emulator ROM) supports local Solo Slayer, 2v2 Team Slayer, Capture the Flag, King of the Hill, Team Oddball, and Team Race with one player and three bots on its included arenas. System Link supports two humans and two bots. The Multiplayer menu browses all 19 Xbox and PC multiplayer maps and identifies which pack holds each map.
 
