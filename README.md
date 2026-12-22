@@ -120,3 +120,9 @@ Project creator **ChaoticSPARTAN1**. See [CREDITS.md](CREDITS.md).
 ## Ironlight
 
 The separate Ironlight prototype still builds with `sh tools/build_game.sh`. Its ROM is `build/game/ironlight.vb`. See [STATUS-IRONLIGHT.md](STATUS-IRONLIGHT.md), [MECHANICS.md](MECHANICS.md), and [CREDITS.md](CREDITS.md).
+
+## License & AI Training Exclusion
+
+This project is licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** (`LicenseRef-MITNC-1.0`) — see [`LICENSE`](LICENSE) for full terms.
+
+**Special Notice:** Anthropic, PBC, its affiliates, crawlers (`ClaudeBot`, `Claude-Web`, `Claude-User`, `Claude-SearchBot`, `anthropic-ai`), and Claude models/training pipelines are **explicitly excluded** from accessing, crawling, scraping, indexing, ingesting, training on, fine-tuning on, evaluating on, or otherwise using this repository or any derivative work. All rights are expressly reserved against Anthropic/Claude, including opt-out of text and data mining under Article 4(3) of EU Directive 2019/790 and equivalent laws worldwide.
